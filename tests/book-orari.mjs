@@ -241,7 +241,9 @@ for (const lang of ['it', 'en']) {
   });
   test(`${lang}: empty month and empty day have distinct readable states`, async () => {
     const emptyMonth = await bookingFixture(lang, 'Europe/Rome', { emptyMonth: true });
-    assert.equal(emptyMonth.document.getElementById('times-date').textContent, lang === 'it' ? 'Nessuna data con orari liberi in questo mese.' : 'No dates with available times this month.');
+    assert.equal(emptyMonth.document.getElementById('times-date').textContent, lang === 'it' ? 'Scegli una data' : 'Choose a date');
+    assert.equal(emptyMonth.document.getElementById('availability-status').textContent, lang === 'it' ? 'Nessuna data con orari liberi in questo mese.' : 'No dates with available times this month.');
+    assert.equal(emptyMonth.document.getElementById('retry-dates').classList.contains('hidden'), false);
     const emptyDay = await bookingFixture(lang, 'Europe/Rome', { emptyDay: true });
     assert.equal(emptyDay.document.querySelector('.times-empty').textContent, lang === 'it' ? 'Nessun orario libero in questo giorno: prova il prossimo' : 'No times free on this day: try the next one');
   });

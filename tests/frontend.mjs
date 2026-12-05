@@ -7,7 +7,7 @@ import {testDocument} from './booking-types-dom.mjs';
 
 const source = readFileSync(new URL('../public/assets/public.js', import.meta.url), 'utf8');
 const functions = source.slice(source.indexOf('const AVAILABILITY_CACHE_MS'), source.indexOf('function renderSlots()'));
-function fixture({prepared=true,allDates=false}={}) {
+function fixture({prepared=true,allDates=false,month={recommendedDate:'2026-10-13'}}={}) {
   let currentTime = 1000;
   const timers = new Map(); let timerId = 0;
   const first = {date:'2026-10-09', viewerTimeZone:'Europe/Rome', hostTimezone:'Europe/Rome', snapshotAgeMs:0,previewMaxAgeMs:120_000,candidates:[{start:'2026-10-09T13:00:00Z',end:'2026-10-09T13:30:00Z'}]};
@@ -22,7 +22,7 @@ function fixture({prepared=true,allDates=false}={}) {
     localDateKey:()=> '2026-10-01',renderCalendar(){},setStatus(){},dayLabel:v=>v,zoneLabel:v=>v,renderSlots(){},
     request:async (path, options)=>{
       const body = JSON.parse(options.body); calls.push({path,body});
-      return path==='/api/available-dates' ? {dates:['2026-10-09','2026-10-13'], recommendedDate:'2026-10-13', ...(prepared?{firstDateAvailability:first}:{}), ...(allDates?{availabilityByDate:{'2026-10-09':first,'2026-10-13':{...first,date:'2026-10-13'}}}:{})} : {...first,date:body.date};
+      return path==='/api/available-dates' ? {dates:['2026-10-09','2026-10-13'], ...month, ...(prepared?{firstDateAvailability:first}:{}), ...(allDates?{availabilityByDate:{'2026-10-09':first,'2026-10-13':{...first,date:'2026-10-13'}}}:{})} : {...first,date:body.date};
     }
   });
   vm.runInContext(source.slice(0, source.indexOf('const $ =')), context);
@@ -33,21 +33,34 @@ function fixture({prepared=true,allDates=false}={}) {
   vm.runInContext(functions, context);
   return {context,calls,advance:milliseconds=>{currentTime+=milliseconds;for(const [id,timer] of timers)if(timer.due<=currentTime){timers.delete(id);timer.fn();}}};
 }
-test('the earliest date opens even when Tuesday has the highest recommendation',async()=>{
-  const {context,calls}=fixture(); await context.loadMonth();
-  assert.equal(context.state.selectedDate,'2026-10-09');
-  assert.equal(context.state.availability.date,'2026-10-09');
-  assert.equal(calls.length,1,'The prepared first day avoids a duplicate calendar request');
+test('the recommended date opens even when an earlier day is available',async()=>{
+  const {context,calls}=fixture({allDates:true}); await context.loadMonth();
+  assert.equal(context.state.selectedDate,'2026-10-13');
+  assert.equal(context.state.availability.date,'2026-10-13');
+  assert.equal(calls.length,1,'Prepared recommended slots avoid a duplicate request');
 });
-test('an explicit date selection survives a month refresh',async()=>{
-  const {context,calls}=fixture(); await context.loadMonth('2026-10-13');
+test('a recommended date without prepared slots requests the correct day, including on partial months',async()=>{
+  const {context,calls}=fixture({month:{recommendedDate:'2026-10-13',partial:true}}); await context.loadMonth('2026-10-14');
   assert.equal(context.state.selectedDate,'2026-10-13');
   assert.equal(calls[1].body.date,'2026-10-13');
 });
-test('an older response without prepared slots still opens the earliest date',async()=>{
-  const {context,calls}=fixture({prepared:false}); await context.loadMonth();
+test('an available explicit date wins over the recommendation on refresh',async()=>{
+  const {context,calls}=fixture(); await context.loadMonth('2026-10-09');
+  assert.equal(context.state.selectedDate,'2026-10-09');
+  assert.equal(calls.length,1);
+});
+test('an older response without recommendation or prepared slots opens the earliest date',async()=>{
+  const {context,calls}=fixture({prepared:false,month:{}}); await context.loadMonth();
   assert.equal(context.state.selectedDate,'2026-10-09');
   assert.equal(calls[1].body.date,'2026-10-09');
+});
+test('missing or unavailable recommendation falls back to the prepared earliest date',async()=>{
+  for (const recommendedDate of [null,'2026-10-14']) {
+    const {context,calls}=fixture({month:{recommendedDate}}); await context.loadMonth();
+    assert.equal(context.state.selectedDate,'2026-10-09');
+    assert.equal(context.state.recommendedDate,null);
+    assert.equal(calls.length,1);
+  }
 });
 
 test('switching between fresh month dates reuses slots without availability requests',async()=>{

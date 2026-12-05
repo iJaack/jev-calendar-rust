@@ -238,12 +238,12 @@ async function loadMonth(preferredDate = null) {
     if (!result.dates.length) {
       setStatus($('availability-status'), result.partial ? t('partial') : t('emptyMonth'), Boolean(result.partial));
       $('retry-dates').classList.remove('hidden');
-      $('times-date').textContent = t('emptyMonth');
+      $('times-date').textContent = t('chooseDate');
       $('slots').replaceChildren();
       return;
     }
     setStatus($('availability-status'));
-    const firstDate = preferredDate && state.availableDates.has(preferredDate) ? preferredDate : result.dates[0];
+    const firstDate = preferredDate && state.availableDates.has(preferredDate) ? preferredDate : (state.recommendedDate || result.dates[0]);
     await selectDate(firstDate);
     if (result.partial && requestId === state.monthRequest) setStatus($('availability-status'), t('partial'));
   } catch (error) {
