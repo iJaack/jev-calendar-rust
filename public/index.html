@@ -10,7 +10,7 @@
     <script src="/assets/jaack/theme.js?v=095b0b8bd0cb1c7e" data-light-from="7" data-light-to="19" data-key="jaack.theme"></script>
     <link rel="stylesheet" href="/assets/jaack/jaack.css?v=fd35a96d50b6255c">
     <link rel="stylesheet" href="/assets/jaack-local.css?v=3c714616e4869df1">
-    <link rel="stylesheet" href="/assets/app.css?v=a83749d5f3076f9a">
+    <link rel="stylesheet" href="/assets/app.css?v=fd22926864e7f019">
     <link rel="stylesheet" href="/assets/book-orari.css?v=0f5c2c941eafbe42">
     <script src="/assets/jaack/jaack.js?v=0e5b832cc9f88ad4" defer></script>
     <script src="/assets/jaack-local.js?v=d7672b03314e3897" defer></script>
@@ -76,9 +76,12 @@
                       <select id="viewer-timezone" aria-describedby="timezone-description"></select>
                     </div>
                     <p class="visually-hidden" id="timezone-live" aria-live="polite"></p>
-                    <p class="times-date" id="times-date"><span class="lang-en">Choose a date</span><span class="lang-it">Scegli una data</span></p>
+                    <div id="times-date">
+                      <div id="times-date-plate" class="date-plate" role="img" hidden></div>
+                      <p id="times-date-message" class="times-date-message"><span class="lang-en">Checking available dates…</span><span class="lang-it">Sto controllando le date…</span></p>
+                    </div>
                     <small class="times-hint"><span class="lang-en">Suggested times first</span><span class="lang-it">Prima gli orari consigliati</span></small>
-                    <div class="times-list" id="slots" aria-live="polite" aria-labelledby="times-date"><p class="times-empty"><span class="lang-en">Looking up times…</span><span class="lang-it">Sto cercando gli orari…</span></p></div>
+                    <div class="times-list" id="slots" aria-live="polite" aria-labelledby="times-date-message"><p class="times-empty"><span class="lang-en">Looking up times…</span><span class="lang-it">Sto cercando gli orari…</span></p></div>
                   </div>
                   <div class="details-step hidden" id="details-step">
                     <button type="button" class="back-button" id="back-to-calendar">
@@ -126,6 +129,6 @@
       </div>
       <footer class="booking-footer"><span>Giacomo Barbieri / Jaack · <a href="/privacy">Privacy</a></span><span id="demo-note"></span></footer>
     </main>
-    <script type="module" src="/assets/public.js?v=530a74c5b432d6a0"></script>
+    <script type="module" src="/assets/public.js?v=376e407d87055773"></script>
   </body>
 </html>
