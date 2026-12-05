@@ -90,7 +90,8 @@ test('fixture contrast checker passes and booking status colours meet AA on the 
 test('loading is static, no infinite animations ship, and reduced motion remains enabled', () => {
   // Stronger than excluding reduced-motion rules: no infinite declarations anywhere.
   for (const path of shippedCSS) assert.doesNotMatch(read(path), /\b(?:animation|animation-iteration-count)\s*:[^;}]*\binfinite\b/i, path);
-  assert.doesNotMatch(css, /@keyframes|book-pulse/);
+  assert.deepEqual([...css.matchAll(/@keyframes\s+([\w-]+)/g)].map(([, name]) => name), ['date-palette-flip']);
+  assert.doesNotMatch(css, /book-pulse|\.loading-times[^{}]*\{[^}]*animation\s*:\s*(?!none\b)[-\w]+/);
   for (const path of ['public/assets/app.css', 'public/assets/owner-app.css', `${vendor}/tokens.css`]) {
     assert.match(read(path), /prefers-reduced-motion:\s*reduce/);
   }

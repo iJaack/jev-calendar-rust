@@ -3,7 +3,8 @@
 // All API responses, names, addresses and calendar instants below are synthetic.
 // Pass { captureScreenshots: false } to validate without replacing the review pack.
 // Pass { round5Only: true } for desktop line-fit, focus and r2 capture regressions.
-export default async (page, { captureScreenshots = true, round5Only = false } = {}) => {
+// Pass { pattern22Only: true } for the synthetic date-plate capture matrix.
+export default async (page, { captureScreenshots = true, round5Only = false, pattern22Only = false } = {}) => {
   const origin = 'http://127.0.0.1:18766';
   const output = '.local/review/book-orari';
   const productionCsp = "default-src 'self'; base-uri 'none'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; img-src 'self' data:; object-src 'none'; script-src 'self'; style-src 'self'";
@@ -30,9 +31,21 @@ export default async (page, { captureScreenshots = true, round5Only = false } = 
   await page.context().route('**/*', async route => {
     const request = route.request(), url = new URL(request.url());
     if (url.origin !== origin) return route.abort();
+    if (scenario === 'pattern22' && ['/assets/jaack-portrait.jpg', '/assets/favicon.png'].includes(url.pathname)) {
+      const transparentPixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=';
+      return route.fulfill({ contentType: 'image/png', body: Buffer.from(transparentPixel, 'base64') });
+    }
     if (!url.pathname.startsWith('/api/')) return route.continue();
     const body = request.postDataJSON() || {};
     if (scenario === 'network' && url.pathname === '/api/available-dates') return route.abort('failed');
+    if (scenario === 'pattern22' && ['/api/available-dates', '/api/availability'].includes(url.pathname)) {
+      const dates = body.month === '2026-12' ? ['2026-12-10'] : ['2026-11-24', '2026-11-25'];
+      const offer = date => ({ date, viewerTimeZone: body.viewerTimeZone, hostTimezone: 'Europe/Rome', candidates: [
+        { start: `${date}T14:00:00Z`, end: `${date}T14:30:00Z` },
+      ] });
+      const json = body.date ? offer(body.date) : { dates, recommendedDate: dates.at(-1), availabilityByDate: Object.fromEntries(dates.map(date => [date, offer(date)])) };
+      return route.fulfill({ json });
+    }
     const day = scenario === 'wednesday' ? '2026-11-25' : scenario === 'rollover' ? '2026-11-23' : '2026-11-24';
     const starts = scenario === 'wednesday' ? ['2026-11-25T15:30:00Z'] : scenario === 'rollover' ? ['2026-11-24T05:00:00Z', '2026-11-24T05:30:00Z', '2026-11-24T06:00:00Z'] : ['2026-11-24T14:00:00Z', '2026-11-24T14:30:00Z', '2026-11-24T15:00:00Z', '2026-11-24T15:30:00Z'];
     const candidates = scenario === 'emptyDay' ? [] : starts.map(start => ({ start, end: new Date(Date.parse(start) + (body.durationMinutes || 30) * 60000).toISOString() }));
@@ -59,7 +72,7 @@ export default async (page, { captureScreenshots = true, round5Only = false } = 
     await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme === 'ombra' ? 'dark' : 'light');
     await page.waitForFunction(() => !document.documentElement.classList.contains('jk-th-fade'));
     check(await page.locator('html').getAttribute('lang') === lang, `${lang}/${width}/${theme}/${kind}: page language`);
-    check(await page.locator('.time-host').count() === (kind === 'same' ? 0 : kind === 'wednesday' ? 1 : kind === 'rollover' ? 3 : 4), `${lang}/${width}/${theme}/${kind}: host lines`);
+    check(await page.locator('.time-host').count() === (kind === 'same' ? 0 : ['wednesday', 'pattern22'].includes(kind) ? 1 : kind === 'rollover' ? 3 : 4), `${lang}/${width}/${theme}/${kind}: host lines`);
   }
   async function frameSlots() {
     await page.locator('#times-panel').evaluate(el => {
@@ -130,14 +143,77 @@ export default async (page, { captureScreenshots = true, round5Only = false } = 
     }
   }
   async function success(lang) {
-    const summary = await page.locator('#selected-summary').innerText();
-    await page.locator('#guest-name').fill('Alex Rivera');
+    const dateAndTime = await page.locator('#selected-summary .summary-guest').textContent();
+    const split = dateAndTime.lastIndexOf(', ');
+    const [fullDate, time] = [dateAndTime.slice(0, split), dateAndTime.slice(split + 2)];
+    const meta = await page.locator('#selected-summary .summary-meta').textContent();
+    await page.locator('#guest-name').fill('Synthetic Guest');
     await page.locator('#guest-email').fill('nome@example.com');
     await page.locator('#meeting-title').fill('Synthetic meeting');
     await page.locator('.confirm-button').click();
     await page.locator('#success-step').waitFor();
-    check((await page.locator('#success-summary').innerText()).startsWith(summary), `${lang}: confirmation repeats summary`);
+    check(await page.locator('#success-summary .date-plate').getAttribute('aria-label') === fullDate, `${lang}: confirmation names the full viewer date`);
+    check(await page.locator('#success-summary .summary-guest').textContent() === time &&
+      await page.locator('#success-summary .summary-meta').textContent() === meta, `${lang}: confirmation keeps time and zone`);
     check((await page.locator('#success-summary').innerText()).includes('nome@example.com'), `${lang}: confirmation email`);
+  }
+  if (pattern22Only) {
+    for (const motion of ['no-preference', 'reduce']) {
+      await page.emulateMedia({ reducedMotion: motion });
+      for (const lang of ['it', 'en']) for (const width of [466, 669, 1280]) for (const theme of ['chiaro', 'ombra']) {
+        await prepare(lang, width, theme, 'pattern22');
+        const key = `${lang}/${width}/${theme}/${motion}`;
+        const plate = page.locator('#times-date-plate');
+        const labels = plate.locator('.date-palette-label');
+        const dateLabels = lang === 'it' ? [['mer', '25', 'nov'], ['mar', '24', 'nov'], ['gio', '10', 'dic']]
+          : [['Wed', '25', 'Nov'], ['Tue', '24', 'Nov'], ['Thu', '10', 'Dec']];
+        const save = async step => {
+          await page.evaluate(() => document.fonts.ready);
+          const path = `${output}/pattern-22/${lang}-${width}-${theme}-${motion}-${step}.png`;
+          if (captureScreenshots) { await page.screenshot({ path, fullPage: true }); report.captures.push(path); }
+        };
+        const assertLabels = async index => check(JSON.stringify(await labels.allTextContents()) === JSON.stringify(dateLabels[index]), `${key}: ${dateLabels[index].join(' | ')}`);
+        check(await page.locator('[aria-current="date"]').getAttribute('data-date') === '2026-11-25', `${key}: preselects the later recommended date`);
+        await assertLabels(0);
+        check(await plate.locator('.date-palette-number').evaluate(n => getComputedStyle(n).fontSize) === (width < 520 ? '36px' : '44px'), `${key}: responsive number size`);
+        check(await page.locator('[data-date="2026-11-26"]').isDisabled() && await page.locator('[data-date="2026-11-26"]').getAttribute('aria-disabled') === 'true', `${key}: unavailable day is disabled`);
+        await save('01-preselection');
+        await page.evaluate(() => {
+          window.paletteFlips = [];
+          document.addEventListener('animationstart', event => {
+            if (event.animationName === 'date-palette-flip') window.paletteFlips.push(event.target.textContent);
+          });
+        });
+        const assertFlips = async expected => {
+          const values = motion === 'reduce' ? [] : expected.sort();
+          if (values.length) await page.waitForFunction(count => window.paletteFlips.length >= count, values.length);
+          await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+          const actual = await page.evaluate(() => window.paletteFlips.splice(0).sort());
+          check(JSON.stringify(actual) === JSON.stringify(values), `${key}: flips ${values.join(' | ') || 'none'}`);
+        };
+        const monthX = await labels.nth(2).evaluate(n => n.getBoundingClientRect().x);
+        await page.locator('[data-date="2026-11-24"]').click();
+        await assertLabels(1);
+        await assertFlips(dateLabels[1].slice(0, 2));
+        check(await labels.nth(2).evaluate(n => n.getBoundingClientRect().x) === monthX, `${key}: the unchanged month stays in place`);
+        await plate.locator('.date-palette-flip').first().waitFor({ state: 'detached' });
+        await save('02-same-month');
+        await page.locator('#next-month').click();
+        await page.locator('[data-date="2026-12-10"][aria-current="date"]').waitFor();
+        await assertLabels(2);
+        await assertFlips([...dateLabels[2]]);
+        await plate.locator('.date-palette-flip').first().waitFor({ state: 'detached' });
+        await save('03-next-month');
+        await details(width);
+        await success(lang);
+        check(await page.locator('#success-summary .date-palette-number').evaluate(n => getComputedStyle(n).fontSize) === '64px', `${key}: confirmation number is 64px`);
+        await save('04-confirmation');
+      }
+    }
+    await page.emulateMedia({ reducedMotion: null });
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 0)));
+    check(report.documents > 0 && !report.cspViolations.length && !report.errors.length, 'Pattern 22: production CSP and no browser errors');
+    return report;
   }
   if (round5Only) {
     const failures = [];
@@ -248,14 +324,14 @@ export default async (page, { captureScreenshots = true, round5Only = false } = 
         await page.screenshot({ path: formPath, fullPage: true }); report.captures.push(formPath);
       }
       await success(lang);
-      const date = await textGeometry('#success-summary .summary-guest');
-      verify(date.lineCount === 1, `${key}: confirmation date occupies one line (${date.lineCount})`);
-      verify(date.text === formDate.text, `${key}: confirmation preserves the full date`);
+      const date = await textGeometry('#success-summary .date-palette-number');
+      verify(date.lineCount === 1 && date.fontSize === '64px', `${key}: confirmation number occupies one line at 64px`);
       const successPath = `${output}/r2/${lang}-diversi-conferma-1280-${theme}.png`;
       if (kind === 'different') {
         report.measurements.shots.push({ path: formPath, step: 'form', ...base, confirmationDateLineCount: date.lineCount });
         report.measurements.shots.push({ path: successPath, step: 'conferma', ...base,
-          confirmationDateLineCount: date.lineCount, confirmationDateText: date.text,
+          confirmationDateLineCount: date.lineCount, confirmationNumber: date.text,
+          confirmationDateText: await page.locator('#success-summary .date-plate').getAttribute('aria-label'),
           layoutMeasurementState: 'preceding form; calendar, times panel and button are hidden on confirmation' });
         if (captureScreenshots) {
           await page.evaluate(() => { document.activeElement.blur(); scrollTo(0, 0); });
@@ -335,7 +411,10 @@ export default async (page, { captureScreenshots = true, round5Only = false } = 
   for (const kind of ['emptyMonth', 'emptyDay']) {
     scenario = kind; await page.goto(`${origin}/?lang=it`);
     await page.waitForFunction(() => !document.querySelector('#times-date').textContent.includes('controllando'));
-    check((await page.locator(kind === 'emptyMonth' ? '#times-date' : '.times-empty').innerText()).includes(kind === 'emptyMonth' ? 'Nessuna data' : 'Nessun orario'), `${kind}: translated empty state`);
+    const message = page.locator(kind === 'emptyMonth' ? '#times-date-message' : '.times-empty');
+    await message.waitFor();
+    check((await message.innerText()).includes(kind === 'emptyMonth' ? 'Scegli una data' : 'Nessun orario'), `${kind}: translated empty state`);
+    if (kind === 'emptyMonth') check((await page.locator('#availability-status').innerText()).includes('Nessuna data'), 'empty month keeps the longer status');
   }
   scenario = 'network'; await page.goto(`${origin}/?lang=it`); await page.locator('#retry-dates').waitFor();
   check((await page.locator('#availability-status').innerText()).includes('Disponibilità non disponibile'), 'network failure translated');

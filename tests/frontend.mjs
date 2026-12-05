@@ -19,7 +19,7 @@ function fixture({prepared=true,allDates=false,month={recommendedDate:'2026-10-1
     clearTimeout:id=>timers.delete(id),showCalendar(){},
     state:{visibleMonth:new Date('2026-10-01'), durationMinutes:30, viewerTimeZone:'Europe/Rome', monthRequest:0, availabilityRequest:0, availabilityCache:new Map()},
     $: id => {if(!elements.has(id)) elements.set(id,{classList:{add(){},remove(){}},replaceChildren(){}});return elements.get(id);},
-    localDateKey:()=> '2026-10-01',renderCalendar(){},setStatus(){},dayLabel:v=>v,zoneLabel:v=>v,renderSlots(){},
+    localDateKey:()=> '2026-10-01',renderCalendar(){},setStatus(){},setTimesDateMessage(){},showTimesDate(){},zoneLabel:v=>v,renderSlots(){},
     request:async (path, options)=>{
       const body = JSON.parse(options.body); calls.push({path,body});
       return path==='/api/available-dates' ? {dates:['2026-10-09','2026-10-13'], ...month, ...(prepared?{firstDateAvailability:first}:{}), ...(allDates?{availabilityByDate:{'2026-10-09':first,'2026-10-13':{...first,date:'2026-10-13'}}}:{})} : {...first,date:body.date};
