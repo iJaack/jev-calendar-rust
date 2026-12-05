@@ -136,10 +136,12 @@ test('server invalidation immediately withdraws every cached preview',async()=>{
 
 test('a visible calendar rechecks automatically before previews expire without clearing a valid choice',async()=>{
   const f=fixture({allDates:true});f.context.document.visibilityState='visible';await f.context.loadMonth();
+  const date=f.context.state.selectedDate;
   f.context.state.choice=f.context.state.availability.candidates[0];f.advance(60_000);
   await new Promise(resolve=>setImmediate(resolve));
-  assert.equal(f.calls.length,2);assert.equal(f.context.state.availability.date,'2026-10-09');
-  assert.ok(f.context.state.choice);assert.equal(f.context.state.availabilityCache.get(JSON.stringify(['2026-10-09',30,'Europe/Rome'])).validUntil,181_000);
+  assert.equal(f.calls.length,2);assert.equal(f.calls[1].body.date,date);
+  assert.equal(f.context.state.availability.date,date);
+  assert.ok(f.context.state.choice);assert.equal(f.context.state.availabilityCache.get(JSON.stringify([date,30,'Europe/Rome'])).validUntil,181_000);
 });
 test('opening booking details stops preview timers and ignores an in-flight recheck',async()=>{
   const f=fixture({allDates:true});await f.context.loadMonth();
