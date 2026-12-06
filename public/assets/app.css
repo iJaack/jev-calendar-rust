@@ -988,6 +988,9 @@ html.jk-rm .meet-link:hover {
 }
 
 @media (forced-colors: active) {
+  .date-plate {
+    border-color: CanvasText;
+  }
   .date-palette + .date-palette {
     border-inline-start-color: CanvasText;
   }

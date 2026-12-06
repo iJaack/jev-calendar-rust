@@ -213,7 +213,7 @@ function assertPlate(plate, fullDate, parts) {
   return palettes.map(p => p.querySelector('.date-palette-label'));
 }
 
-test('date plate typography, hatches and motion use the approved CSS contracts', () => {
+test('date plate typography, borders and motion use the approved CSS contracts', () => {
   const css = readFileSync(new URL('../public/assets/app.css', import.meta.url), 'utf8');
   assert.match(css, /\.date-plate\s*\{[^}]*border-radius:\s*var\(--jk-r-panel\)/);
   assert.match(css, /\.date-palette\s*\{[^}]*font-size:\s*15px;[^}]*font-variant-caps:\s*small-caps;[^}]*letter-spacing:\s*0\.06em/);
@@ -221,7 +221,12 @@ test('date plate typography, hatches and motion use the approved CSS contracts',
   assert.match(css, /@media \(width < 520px\)\s*\{\s*\.date-palette-number\s*\{[^}]*font-size:\s*36px/);
   assert.match(css, /\.date-plate-confirm \.date-palette-number\s*\{[^}]*font-size:\s*64px/);
   assert.match(css, /\.date-palette \+ \.date-palette\s*\{[^}]*border-inline-start:\s*1px solid var\(--jk-line\)/);
-  assert.match(css, /@media \(forced-colors: active\)\s*\{\s*\.date-palette \+ \.date-palette\s*\{[^}]*border-inline-start-color:\s*CanvasText/);
+  const [, forcedColors] = css.match(/@media \(forced-colors: active\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/) ?? [];
+  assert.ok(forcedColors, 'expected a forced-colors media block');
+  assert.match(forcedColors, /\.date-palette \+ \.date-palette\s*\{[^}]*border-inline-start-color:\s*CanvasText\s*;/);
+  // Both the times panel and the large confirmation plate use .date-plate.
+  assert.match(forcedColors, /\.date-plate\s*\{[^}]*\bborder-color:\s*CanvasText\s*;/,
+    'the shared date plate outer border should use CanvasText in forced colors');
   assert.match(css, /animation:\s*date-palette-flip 140ms ease-out/);
   assert.match(css, /@keyframes date-palette-flip\s*\{\s*from\s*\{[^}]*transform:\s*translateY\(4px\);[^}]*opacity:\s*0/);
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)\s*\{[^}]*\.date-palette-flip[^{]*\{[^}]*animation:\s*none/);
