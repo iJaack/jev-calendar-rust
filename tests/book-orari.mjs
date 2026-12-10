@@ -235,6 +235,33 @@ test('date plate typography, borders and motion use the approved CSS contracts',
   assert.match(css, /\.calendar-grid button:disabled\s*\{[^}]*color:\s*var\(--jk-t3\)/);
 });
 
+test('forced colors pair the booking canvas and date plate with readable system text', () => {
+  const css = readFileSync(new URL('../public/assets/app.css', import.meta.url), 'utf8');
+  const [, forcedColors] = css.match(/@media \(forced-colors: active\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/) ?? [];
+  assert.ok(forcedColors, 'expected a forced-colors media block');
+  const [, bookingCanvas = ''] = forcedColors.match(/html:has\(body\.booking-page > #scheduler\)\s*\{([^}]*)\}/) ?? [];
+  const [, plate = ''] = forcedColors.match(/\.date-plate\s*\{([^}]*)\}/) ?? [];
+  for (const [surface, declarations] of [['booking canvas', bookingCanvas], ['date plate', plate]]) {
+    assert.match(declarations, /\bbackground-color:\s*Canvas\s*;/, `${surface} must paint the system Canvas`);
+    assert.match(declarations, /(?:^|[;\s])color:\s*CanvasText\s*;/, `${surface} must use CanvasText on Canvas`);
+  }
+  assert.match(bookingCanvas, /\bcolor-scheme:\s*light dark\s*;/, 'the app theme must not lock the forced color scheme');
+  assert.doesNotMatch(forcedColors, /\bforced-color-adjust:\s*none\b/);
+});
+
+test('forced booking content uses readable system text instead of dark theme tokens', () => {
+  const css = readFileSync(new URL('../public/assets/app.css', import.meta.url), 'utf8');
+  const [, forcedColors] = css.match(/@media \(forced-colors: active\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/) ?? [];
+  const [, content = ''] = (forcedColors ?? '').match(/\.booking-page > #scheduler\s*\{([^}]*)\}/) ?? [];
+  const colors = Object.fromEntries([...content.matchAll(/([\w-]+):\s*([^;]+);/g)].map(([, property, value]) => [property, value.trim()]));
+  for (const token of ['color', '--jk-ink', '--jk-ink-2', '--jk-t2', '--jk-t3']) {
+    assert.equal(colors[token], 'CanvasText', `${token} must be readable on the booking canvas`);
+  }
+  assert.equal(colors['--jk-accent-text'], 'LinkText');
+  assert.equal(colors['background-color'], 'Canvas');
+  assert.equal(colors['--jk-text-shadow'], 'none');
+});
+
 test('month navigation and grid clicks flip only labels that changed', async () => {
   const f = await bookingFixture('it', 'Europe/Rome', { otherDays: true });
   const plate = f.document.getElementById('times-date-plate');

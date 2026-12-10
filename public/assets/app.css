@@ -988,7 +988,31 @@ html.jk-rm .meet-link:hover {
 }
 
 @media (forced-colors: active) {
+  /* Follow the user's palette, not the booking theme's fixed color scheme. */
+  html:has(body.booking-page > #scheduler) {
+    color-scheme: light dark;
+    background-color: Canvas;
+    color: CanvasText;
+  }
+  .booking-page > #scheduler {
+    --jk-ink: CanvasText;
+    --jk-ink-2: CanvasText;
+    --jk-t2: CanvasText;
+    --jk-t3: CanvasText;
+    --jk-fail: CanvasText;
+    --jk-accent-text: LinkText;
+    --jk-surface: Canvas;
+    --jk-surface-2: Canvas;
+    --jk-accent: Highlight;
+    --book-accent-hover: Highlight;
+    --on-accent: HighlightText;
+    --jk-text-shadow: none;
+    background-color: Canvas;
+    color: CanvasText;
+  }
   .date-plate {
+    background-color: Canvas;
+    color: CanvasText;
     border-color: CanvasText;
   }
   .date-palette + .date-palette {
