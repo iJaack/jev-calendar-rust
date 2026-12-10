@@ -12,14 +12,15 @@ import { GOOGLE_SCOPES } from '../reference/lib/google-accounts.js';
 const root=new URL('..',import.meta.url).pathname;
 const binary=new URL('../target/debug/jev-calendar',import.meta.url).pathname;
 async function port(){const s=createServer().listen(0,'127.0.0.1');await once(s,'listening');const p=s.address().port;await new Promise(r=>s.close(r));return p;}
-async function fixture(t,{travel=false,travelDates=['2030-10-07'],learningAgeMs=0,jevLow=false,calendarRefreshMs=60_000,previewMaxAgeMs=120_000,tripitEvents=null,travelFlag='',tripitName='Synthetic (TripIt)',bookingTypes,bookingFlag='',bookingAccounts=false}={}){
+async function fixture(t,{travel=false,travelDates=['2030-10-07'],learningAgeMs=0,jevLow=false,calendarRefreshMs=60_000,previewMaxAgeMs=120_000,tripitEvents=null,travelFlag='',tripitName='Synthetic (TripIt)',bookingTypes,bookingFlag='',bookingAccounts=false,hours={start:9,end:18},loadMode={mode:'normal'}}={}){
  const dir=mkdtempSync(join(tmpdir(),'jev-rust-provider-')),path=join(dir,'fixture.sqlite'),store=new SqliteStore({path,encryptionSecret:'synthetic-key'});
  const token={access_token:'owner-token',refresh_token:'synthetic-refresh',scope:GOOGLE_SCOPES,expires_at:Date.now()+3600_000};store.connectGoogle('owner@example.test',token);const session=store.newSession();
  if(bookingAccounts)store.connectGoogle('team@team.example.test',{...token,access_token:'synthetic-team-token'});
  if(bookingTypes!==undefined)store.putSetting('bookingTypes',bookingTypes);
- store.putSetting('settings',{timezone:'Europe/Rome',hours:{start:9,end:18},baseLocation:travel?'Synthetic Base Street 1':'',minimumBookingNoticeMinutes:0,minimumTravelBufferMinutes:10});
+ // Adapter and lifecycle scenarios need their chosen days to be offered, independently of the default weekly cap.
+ store.putSetting('settings',{timezone:'Europe/Rome',hours,baseLocation:travel?'Synthetic Base Street 1':'',minimumBookingNoticeMinutes:0,minimumTravelBufferMinutes:10,...(loadMode?{loadMode}:{})});
  store.putSetting('projectRules',[]);
- store.putSetting('workloadLearning',{signature:JSON.stringify(['week-intelligence-v1',{start:9,end:18},0,[],'Europe/Rome']),updatedAt:new Date(Date.now()-learningAgeMs).toISOString(),bookingNotice:{source:'fallback',minutes:0},baselineBusyMinutes:135,typicalProjectMinutes:{}});
+ store.putSetting('workloadLearning',{signature:JSON.stringify(['week-intelligence-v1',hours,0,[],'Europe/Rome']),updatedAt:new Date(Date.now()-learningAgeMs).toISOString(),bookingNotice:{source:'fallback',minutes:0},baselineBusyMinutes:135,typicalProjectMinutes:{}});
  const state={extraCalendars:bookingAccounts?[{id:'personal-work@group.example.test',accessRole:'writer',account:'owner@example.test'},{id:'team-work@group.example.test',accessRole:'owner',account:'team@team.example.test'}]:[],eventDestinations:new Map(),jevLow,tripitEvents,calls:[],events:new Map(),creationCount:0,updateCount:0,loseCreate:false,loseGet:false,loseCancel:false,missingCalendar:false,newCalendar:false,routeLimit:false,refreshGate:null};
  const provider=createServer(async(req,res)=>{const url=new URL(req.url,'http://fixture.test');let raw='';for await(const chunk of req)raw+=chunk;const body=raw&&req.headers['content-type']?.includes('json')?JSON.parse(raw):{};const bearer=req.headers.authorization||'';state.calls.push({path:url.pathname,query:url.search,method:req.method,body,bearer,etag:req.headers['if-match']});const send=(code,value)=>{res.writeHead(code,{'Content-Type':'application/json'});res.end(JSON.stringify(value));};
   if(url.pathname==='/oauth/token'){if(state.refreshGate)await state.refreshGate;const form=new URLSearchParams(raw);const identity=form.get('code')==='wrong-owner'?'other':'owner';return send(200,{access_token:identity+'-token',refresh_token:'synthetic-refresh',scope:GOOGLE_SCOPES,expires_in:3600});}
@@ -54,7 +55,8 @@ test('expired or tampered management capability fails before provider access',as
 
 
 test('public availability uses saved advice and never calls Jev or routing', async t => {
-  const f = await fixture(t, {travel: true});
+  // Keep the physical event on the tested day, but outside working hours so it does not close the day.
+  const f = await fixture(t, {travel: true, hours: {start: 9, end: 11}});
   f.state.routeLimit = true;
   f.state.jevLow = true;
   f.store.putSetting('settings', {...f.store.getSetting('settings'), baseLocation: ''});
@@ -62,6 +64,7 @@ test('public availability uses saved advice and never calls Jev or routing', asy
   assert.equal(response.status, 200, await response.clone().text());
   const value = await response.json();
   assert.ok(value.candidates.length);
+  assert.equal(value.travel.inPersonEventCount, 1);
   assert.equal(value.travel.routeProvider, 'none');
   assert.equal(value.travel.adviceSource, 'none');
   assert.equal(value.travel.maximumBufferMinutes, 10);
@@ -69,6 +72,18 @@ test('public availability uses saved advice and never calls Jev or routing', asy
   const addresses = await f.api('/api/address-search', {input:'Synthetic Street', languageCode:'en'}, f.owner);
   assert.equal(addresses.status, 200);
   assert.ok((await addresses.json()).suggestions[0].selectionToken);
+});
+
+test('default workload reserves the three weekly offers for the lightest weekdays', async t => {
+  const f = await fixture(t, {loadMode: null});
+  const counts = [];
+  for (let offset = 0; offset < 5; offset++) {
+    const date = shiftTravelDate('2030-10-07', offset);
+    const r = await f.api('/api/availability', {date, viewerTimeZone: 'Europe/Rome', durationMinutes: 30});
+    assert.equal(r.status, 200, await r.clone().text());
+    counts.push((await r.json()).candidates.length);
+  }
+  assert.deepEqual(counts, [0, 1, 1, 1, 0], 'The hidden busy block makes Monday heavier; ties favor earlier weekdays');
 });
 
 test('background Jev refresh is due at six hours, stays private and survives a restart', async t => {
@@ -268,11 +283,13 @@ test('disabled travel and non-TripIt calendars preserve the complete legacy resp
 });
 test('a viewer date crossing Cancun and Rome selects the host date with most returned slots',async t=>{
  const monday=travelMonday(),wednesday=shiftTravelDate(monday,2),thursday=shiftTravelDate(monday,3);
- const f=await fixture(t,{tripitEvents:[tripitFlight('XX130 CUN to FCO',wednesday+'T20:00:00Z',thursday+'T07:00:00Z')]});
+ // Depart after Cancun working hours so workload policy leaves both host days open.
+ const departure=wednesday+'T23:00:00Z';
+ const f=await fixture(t,{tripitEvents:[tripitFlight('XX130 CUN to FCO',departure,thursday+'T07:00:00Z')]});
  const input={date:thursday,viewerTimeZone:'Pacific/Auckland',durationMinutes:30};
  let r=await f.api('/api/availability',input);assert.equal(r.status,200);
  const value=await r.json(),counts=[0,0];
- for(const slot of value.candidates){counts[Date.parse(slot.start)<Date.parse(wednesday+'T20:00:00Z')?0:1]++;}
+ for(const slot of value.candidates){counts[Date.parse(slot.start)<Date.parse(departure)?0:1]++;}
  assert.ok(counts.every(n=>n>0),'both actual host dates must contribute');
  assert.equal(value.hostTimezone,counts[1]>counts[0]?'Europe/Rome':'America/Cancun');assert.equal(value.hostTimezoneSource,'travel');
  f.store.putSetting('settings',{...f.store.getSetting('settings'),hours:{start:9,end:9}});
@@ -392,13 +409,21 @@ function seedTypedBooking(f,{legacy=false}={}) {
  const token=new BookingLinks({secret:'synthetic-key',publicOrigin:'https://book.example.test'}).token(key);
  return {token,key,id,type:{...type,calendarId:calendar},day};
 }
+async function offeredChange(f,token,date) {
+ const input={date,viewerTimeZone:'Europe/Rome'};
+ const r=await f.api('/api/booking/slots',{token,...input});
+ assert.equal(r.status,200,await r.clone().text());
+ const {candidates}=await r.json();
+ assert.ok(candidates.length,'the management endpoint offers a reschedule slot');
+ return {...input,...candidates[0]};
+}
 for(const flag of ['on','off'])for(const legacy of [false,true])for(const action of ['view','reschedule','cancel']) {
  test(`booking types: stored ${legacy?'NULL primary':'calendar'} ${action} with flag ${flag} retains original destination`,async t=>{
   const f=await typeFixture(t,{bookingFlag:flag}),b=seedTypedBooking(f,{legacy});
   // Changing both the default and configured destination must not reroute a row.
   f.store.putSetting('bookingTypes',[{...syntheticBookingTypes()[0],default:true}]);
+  const payload=action==='reschedule'?await offeredChange(f,b.token,shiftTravelDate(b.day,1)):{};
   f.state.calls.length=0;
-  const next=shiftTravelDate(b.day,1),payload=action==='reschedule'?{date:next,start:next+'T12:00:00.000Z',end:next+'T12:30:00.000Z',viewerTimeZone:'Europe/Rome'}:{};
   const r=await f.api(action==='view'?'/api/booking/view':'/api/booking/change',{token:b.token,...(action==='view'?{}:{action,revision:0,...payload})});
   assertDestination(f.state.calls.find(c=>c.method==='GET'&&c.path.endsWith('/'+b.id)),b.type,'GET',b.id);
   assert.equal(r.status,200,await r.clone().text());noDestinationLeaks(await r.json());
@@ -423,8 +448,9 @@ function assertAllTypeCalendars(calls) {
 test('booking types: previews and fresh booking verification read every account and target calendar',async t=>{
  const f=await typeFixture(t),body=await typeInput(f,'synthetic-all-calendars');assertAllTypeCalendars(f.state.calls);
  f.state.calls.length=0;const r=await f.api('/api/book',{...body,bookingType:'personal'});assert.equal(r.status,201,await r.clone().text());assertAllTypeCalendars(f.state.calls);
- const b=seedTypedBooking(f,{legacy:true});f.state.calls.length=0;const next=shiftTravelDate(b.day,2);
- const changed=await f.api('/api/booking/change',{token:b.token,action:'reschedule',revision:0,date:next,start:next+'T12:00:00.000Z',end:next+'T12:30:00.000Z',viewerTimeZone:'Europe/Rome'});
+ const b=seedTypedBooking(f,{legacy:true}),payload=await offeredChange(f,b.token,shiftTravelDate(b.day,2));
+ f.state.calls.length=0;
+ const changed=await f.api('/api/booking/change',{token:b.token,action:'reschedule',revision:0,...payload});
  assert.equal(changed.status,200,await changed.clone().text());assertAllTypeCalendars(f.state.calls);
 });
 
