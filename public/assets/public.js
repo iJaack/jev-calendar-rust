@@ -63,9 +63,43 @@ function bookingTime(iso, viewerZone, hostZone, lang, duration = 30) {
     summaryMeta: `${duration} min · Google Meet · ${zoneName(viewerZone)}`,
     actionLabel: bookingText(lang, 'action', values), nextLabel: bookingText(lang, 'nextLabel', values) };
 }
-function renderTimeSummary(document, element, value, email = '') {
+function renderDatePlate(document, plate, dateKey, locale) {
+  const date = new Date(`${dateKey}T12:00:00Z`);
+  const label = new Intl.DateTimeFormat(locale, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }).format(date);
+  const previous = plate.getAttribute('aria-label');
+  if (previous === label) return;
+  plate.setAttribute('aria-label', label);
+  const animate = previous && !document.documentElement?.classList.contains('jk-rm') &&
+    !document.defaultView?.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const parts = new Intl.DateTimeFormat(locale, { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }).formatToParts(date);
+  for (const [index, type] of ['weekday', 'day', 'month'].entries()) {
+    const text = parts.find(part => part.type === type).value;
+    let palette = plate.children[index];
+    if (!palette) {
+      palette = document.createElement('div');
+      palette.className = type === 'day' ? 'date-palette date-palette-number' : 'date-palette';
+      palette.setAttribute('aria-hidden', 'true');
+      plate.append(palette);
+    }
+    if (palette.textContent === text) {
+      palette.children[0].classList.remove('date-palette-flip');
+      continue;
+    }
+    // Replace only the label, so a second change can start its own animation.
+    const caption = document.createElement('div');
+    caption.className = 'date-palette-label';
+    if (animate) {
+      caption.classList.add('date-palette-flip');
+      caption.addEventListener('animationend', () => caption.classList.remove('date-palette-flip'), { once: true });
+    }
+    caption.textContent = text;
+    palette.replaceChildren(caption);
+  }
+}
+function renderTimeSummary(document, element, value, email = '', plate = null) {
   element.replaceChildren();
-  for (const [className, text] of [['summary-guest', value.summaryGuest], ['summary-host', value.summaryHost], ['summary-meta', value.summaryMeta], ['summary-email', email]]) {
+  if (plate) element.append(plate);
+  for (const [className, text] of [['summary-guest', plate ? value.guest : value.summaryGuest], ['summary-host', value.summaryHost], ['summary-meta', value.summaryMeta], ['summary-email', email]]) {
     if (!text) continue;
     const line = document.createElement(className === 'summary-guest' ? 'strong' : 'span');
     line.className = className; line.textContent = text; element.append(line);
@@ -132,6 +166,29 @@ const state = {
 
 function dayLabel(value) { return new Intl.DateTimeFormat(locale, { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' }).format(new Date(`${value}T12:00:00Z`)); }
 
+function setTimesDateMessage(key) {
+  const plate = $('times-date-plate'), message = $('times-date-message');
+  plate.hidden = true;
+  if (key === 'loadingDates') {
+    // Retain labels for comparison on the next month, without replaying motion on show.
+    for (const caption of plate.querySelectorAll('.date-palette-flip')) caption.classList.remove('date-palette-flip');
+  } else {
+    plate.replaceChildren();
+    plate.removeAttribute('aria-label');
+  }
+  message.textContent = t(key);
+  message.hidden = false;
+  $('slots').setAttribute('aria-labelledby', message.id);
+}
+
+function showTimesDate(date) {
+  const plate = $('times-date-plate');
+  renderDatePlate(document, plate, date, locale);
+  plate.hidden = false;
+  $('times-date-message').hidden = true;
+  $('slots').setAttribute('aria-labelledby', plate.id);
+}
+
 async function request(path, options) {
   const response = await fetch(path, { ...options, headers: { ...(options?.headers || {}), 'X-Jev-Booking': '1' } });
   const data = await response.json();
@@ -165,6 +222,7 @@ function renderCalendar() {
     button.setAttribute('aria-label', `${dayLabel(key)}${unavailable ? t('noTimesAria') : key === state.recommendedDate ? t('suggestedAria') : ''}`);
     const disabled = !inRange || !state.availableDates?.has(key);
     button.disabled = disabled;
+    if (unavailable) button.setAttribute('aria-disabled', 'true');
     if (key === localDateKey(today)) button.classList.add('today');
     if (!disabled && key === state.recommendedDate) button.classList.add('recommended');
     if (key === state.selectedDate) { button.classList.add('selected'); button.setAttribute('aria-current', 'date'); }
@@ -219,7 +277,7 @@ async function loadMonth(preferredDate = null) {
   renderCalendar();
   $('retry-dates').classList.add('hidden');
   setStatus($('availability-status'), t('loadingDates'));
-  $('times-date').textContent = t('loadingDates');
+  setTimesDateMessage('loadingDates');
   showLoadingTimes();
   try {
     const month = localDateKey(state.visibleMonth).slice(0, 7);
@@ -238,19 +296,19 @@ async function loadMonth(preferredDate = null) {
     if (!result.dates.length) {
       setStatus($('availability-status'), result.partial ? t('partial') : t('emptyMonth'), Boolean(result.partial));
       $('retry-dates').classList.remove('hidden');
-      $('times-date').textContent = t('emptyMonth');
+      setTimesDateMessage('chooseDate');
       $('slots').replaceChildren();
       return;
     }
     setStatus($('availability-status'));
-    const firstDate = preferredDate && state.availableDates.has(preferredDate) ? preferredDate : result.dates[0];
+    const firstDate = preferredDate && state.availableDates.has(preferredDate) ? preferredDate : (state.recommendedDate || result.dates[0]);
     await selectDate(firstDate);
     if (result.partial && requestId === state.monthRequest) setStatus($('availability-status'), t('partial'));
   } catch (error) {
     if (requestId !== state.monthRequest) return;
     setStatus($('availability-status'), error instanceof TypeError ? t('unavailable') : `${t('unavailable')}: ${error.message}`, true);
     $('retry-dates').classList.remove('hidden');
-    $('times-date').textContent = t('unavailable');
+    setTimesDateMessage('unavailable');
     $('slots').replaceChildren();
   }
 }
@@ -265,7 +323,7 @@ async function selectDate(date, preserveChoice = false) {
   clearAvailabilityTimers();
   setStatus($('availability-status'));
   state.selectedDate = date; if (!preserveChoice) state.choice = null; state.availability = recent ? cached.value : null; renderCalendar();
-  $('times-date').textContent = dayLabel(date);
+  showTimesDate(date);
   if (recent) {
     $('viewer-timezone').value = cached.value.viewerTimeZone;
     state.hostTimezone = cached.value.hostTimezone || state.hostTimezone;
@@ -301,7 +359,10 @@ async function selectDate(date, preserveChoice = false) {
       state.selectedDate = null;
       renderCalendar();
       setStatus($('availability-status'), t('dateGone'));
-      if (!state.availableDates.size) $('retry-dates').classList.remove('hidden');
+      if (!state.availableDates.size) {
+        setTimesDateMessage('chooseDate');
+        $('retry-dates').classList.remove('hidden');
+      }
     }
     // Preserve selections and keyboard focus when the background result is unchanged.
     if (candidatesChanged) renderSlots();
@@ -450,7 +511,11 @@ $('booking-form').addEventListener('submit', async (event) => {
     clearAvailabilityTimers();
     $('date-step').classList.add('hidden'); $('details-step').classList.add('hidden'); $('success-step').classList.remove('hidden');
     $('confirmed-title').textContent = result.booking.meetingTitle || '';
-    renderTimeSummary(document, $('success-summary'), selectedTime(state.choice.start), t('email', { email: bookingInput.guestEmail }));
+    const plate = document.createElement('div');
+    plate.className = 'date-plate date-plate-confirm';
+    plate.setAttribute('role', 'img');
+    renderDatePlate(document, plate, dateKeyInZone(bookingInput.start, bookingInput.viewerTimeZone), locale);
+    renderTimeSummary(document, $('success-summary'), selectedTime(bookingInput.start), t('email', { email: bookingInput.guestEmail }), plate);
     $('success-step').focus();
     if (selectedType) {
       const label = result.booking.bookingTypeLabel || selectedType.closest('label').textContent;

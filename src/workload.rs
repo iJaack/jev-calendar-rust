@@ -278,9 +278,7 @@ pub fn normalize_load_mode(v: &Value) -> Result<Value> {
         matches!(mode.as_str(), "normal" | "heavy" | "ultraHeavy"),
         "Load mode must be normal, heavy, or ultraHeavy"
     );
-    let until = if v.is_string() {
-        Value::Null
-    } else if v["until"].is_null() || text(v, "until").is_empty() {
+    let until = if v.is_string() || v["until"].is_null() || text(v, "until").is_empty() {
         Value::Null
     } else {
         let u = text(v, "until");
@@ -604,10 +602,12 @@ pub fn week_bookings_count(v: &Value, monday: &str, zone: &str) -> Result<i64> {
         if !status.is_empty() && status != "pending" && status != "confirmed" {
             continue;
         }
-        if let Some(d) = booking_day(&b, zone) {
-            if d.as_str() >= monday && d.as_str() <= friday.as_str() && s::weekday(&d)? % 6 != 0 {
-                n += 1;
-            }
+        if let Some(d) = booking_day(&b, zone)
+            && d.as_str() >= monday
+            && d.as_str() <= friday.as_str()
+            && s::weekday(&d)? % 6 != 0
+        {
+            n += 1;
         }
     }
     Ok(n)
@@ -1420,7 +1420,7 @@ mod tests {
     #[test]
     fn week_cap_goes_to_the_lightest_days_first() {
         // Mon is busier than Fri: Fri, Thu, then the next lightest get the ultraHeavy week cap.
-        let mut v = base(MON, "ultraHeavy");
+        let v = base(MON, "ultraHeavy");
         // Monday: half the day booked → 20 points, still light? 20 is light (4). Need Mon heavier.
         // 4 calls of 30 min = 10 booked time + 20 calls = 31, normal band 2, plus more...
         // Give Mon a work in-person midday meeting? That would zero Mon (closes). Then Mon offers 0
