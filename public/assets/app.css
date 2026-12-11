@@ -5,6 +5,7 @@
 
 /* Theme values live on <html>, which paints the page background. */
 html[data-theme="light"]:has(body.booking-page) {
+  --bk-fw-label: 600;
   --jk-bg: #f5f2ec;
   --jk-surface: #fcfaf6;
   --jk-ink: #1a1614;
@@ -24,6 +25,7 @@ html[data-theme="light"]:has(body.booking-page) {
   --jk-tint-edge: rgba(252,250,246,.4);
 }
 html[data-theme="dark"]:has(body.booking-page) {
+  --bk-fw-label: 500;
   --jk-bg: #15110f;
   --jk-surface: #1d1815;
   --jk-ink: #f3ede6;
@@ -163,9 +165,9 @@ body.booking-page {
   margin-bottom: var(--jk-s2);
   color: var(--jk-t2);
   font-size: var(--jk-fs-xs);
-  font-weight: 700;
-  letter-spacing: var(--jk-track-label);
-  text-transform: uppercase;
+  font-weight: var(--bk-fw-label, 600);
+  letter-spacing: 0;
+  text-transform: none;
 }
 
 /* Segmented length control. A flat pill, not a second glass panel. */
@@ -205,9 +207,9 @@ body.booking-page {
   min-height: 44px;
   color: var(--jk-t2);
   font-size: var(--jk-fs-xs);
-  font-weight: 700;
-  letter-spacing: var(--jk-track-label);
-  text-transform: uppercase;
+  font-weight: var(--bk-fw-label, 600);
+  letter-spacing: 0;
+  text-transform: none;
 }
 .live-calendar i {
   width: 7px;
@@ -290,10 +292,10 @@ body.booking-page {
   margin-bottom: var(--jk-s2);
   color: var(--jk-t2);
   font-size: 12px;
-  font-weight: 650;
-  letter-spacing: 0.04em;
+  font-weight: var(--bk-fw-label, 600);
+  letter-spacing: 0;
   text-align: center;
-  text-transform: uppercase;
+  text-transform: none;
 }
 .calendar-grid {
   align-content: start;
@@ -660,6 +662,11 @@ body.booking-page {
 .details-form label {
   margin-top: 0;
 }
+.details-form > label {
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: var(--bk-fw-label, 600);
+}
 .confirm-button,
 #confirm-reschedule,
 .meet-link {
@@ -876,6 +883,9 @@ body.booking-page {
 }
 .reschedule-fields label {
   margin-top: 0;
+  font-weight: var(--bk-fw-label, 600);
+  letter-spacing: 0;
+  text-transform: none;
 }
 .manage-slots {
   display: flex;
@@ -1034,5 +1044,5 @@ html.jk-rm .meet-link:hover {
 #booking-type-options:empty { display: none; }
 .booking-types { min-width: 0; margin: 0; padding: 0; border: 0; }
 .booking-types legend { margin-bottom: .5rem; font-weight: 600; }
-.details-form .booking-types label { display: flex; align-items: center; gap: .65rem; min-height: 44px; padding: .5rem 0; overflow-wrap: anywhere; }
+.details-form .booking-types label { display: flex; align-items: center; gap: .65rem; min-height: 44px; padding: .5rem 0; overflow-wrap: anywhere; text-transform: none; letter-spacing: 0; font-weight: var(--bk-fw-label, 600); }
 .details-form .booking-types input { width: 1.1rem; height: 1.1rem; min-height: 0; flex: 0 0 auto; margin: 0; padding: 0; border: 0; accent-color: var(--jk-accent); }

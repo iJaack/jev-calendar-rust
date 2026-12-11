@@ -23,7 +23,7 @@
 #date-step .times-panel { border-left: 0; padding-left: 0; }
 #date-step .timezone-row { margin: 0 0 var(--jk-s3); display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; color: var(--jk-t2); font-size: var(--jk-fs-note); font-weight: 500; letter-spacing: 0; text-transform: none; }
 #timezone-description { align-self: center; overflow-wrap: anywhere; }
-#date-step .timezone-row label { display: flex; align-items: center; min-height: 44px; font-size: var(--jk-fs-xs); font-weight: 700; letter-spacing: var(--jk-track-label); text-transform: uppercase; }
+#date-step .timezone-row label { display: flex; align-items: center; min-height: 44px; font-size: var(--jk-fs-xs); text-transform: none; letter-spacing: 0; font-weight: var(--bk-fw-label, 600); }
 #viewer-timezone { grid-column: 1 / -1; }
 #slots { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 0 16px; max-height: none; }
 #slots .time-button { position: relative; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 4px; padding: 10px 4px; transition: none; }
