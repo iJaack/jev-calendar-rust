@@ -37,9 +37,12 @@ test('Pattern 27: booking labels and weekdays use untracked source case and them
   assert.equal(themeValues('light')['--bk-fw-label'], '600', 'light booking label weight');
   assert.equal(themeValues('dark')['--bk-fw-label'], '500', 'dark booking label weight');
 
-  const rules = [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)];
   const typography = /\b(text-transform|letter-spacing|font-weight)\s*:\s*([^;}]+)/g;
-  for (const selector of ['.field-label', '.live-calendar', '.reschedule-fields label', '.weekdays']) {
+  for (const [sheet, selector] of [
+    [css, '.details-form > label'], [read('public/assets/book-orari.css'), '#date-step .timezone-row label'],
+    [css, '.field-label'], [css, '.live-calendar'], [css, '.reschedule-fields label'], [css, '.weekdays'],
+  ]) {
+    const rules = [...sheet.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)];
     // Merge equally specific, exact-selector declarations in source order.
     const values = Object.fromEntries(rules
       .filter(([, selectors]) => selectors.split(',').some(entry => entry.trim() === selector))
@@ -47,7 +50,7 @@ test('Pattern 27: booking labels and weekdays use untracked source case and them
     assert.deepEqual(values, {
       'text-transform': 'none',
       'letter-spacing': '0',
-      'font-weight': 'var(--bk-fw-label)',
+      'font-weight': 'var(--bk-fw-label, 600)',
     }, selector);
   }
 });

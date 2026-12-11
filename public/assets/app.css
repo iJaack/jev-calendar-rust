@@ -165,7 +165,7 @@ body.booking-page {
   margin-bottom: var(--jk-s2);
   color: var(--jk-t2);
   font-size: var(--jk-fs-xs);
-  font-weight: var(--bk-fw-label);
+  font-weight: var(--bk-fw-label, 600);
   letter-spacing: 0;
   text-transform: none;
 }
@@ -207,7 +207,7 @@ body.booking-page {
   min-height: 44px;
   color: var(--jk-t2);
   font-size: var(--jk-fs-xs);
-  font-weight: var(--bk-fw-label);
+  font-weight: var(--bk-fw-label, 600);
   letter-spacing: 0;
   text-transform: none;
 }
@@ -292,7 +292,7 @@ body.booking-page {
   margin-bottom: var(--jk-s2);
   color: var(--jk-t2);
   font-size: 12px;
-  font-weight: var(--bk-fw-label);
+  font-weight: var(--bk-fw-label, 600);
   letter-spacing: 0;
   text-align: center;
   text-transform: none;
@@ -662,6 +662,11 @@ body.booking-page {
 .details-form label {
   margin-top: 0;
 }
+.details-form > label {
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: var(--bk-fw-label, 600);
+}
 .confirm-button,
 #confirm-reschedule,
 .meet-link {
@@ -878,7 +883,7 @@ body.booking-page {
 }
 .reschedule-fields label {
   margin-top: 0;
-  font-weight: var(--bk-fw-label);
+  font-weight: var(--bk-fw-label, 600);
   letter-spacing: 0;
   text-transform: none;
 }
