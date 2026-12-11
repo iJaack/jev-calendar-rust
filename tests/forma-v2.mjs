@@ -39,6 +39,7 @@ test('Pattern 27: booking labels and weekdays use untracked source case and them
 
   const typography = /\b(text-transform|letter-spacing|font-weight)\s*:\s*([^;}]+)/g;
   for (const [sheet, selector] of [
+    [css, '.details-form .booking-types label'],
     [css, '.details-form > label'], [read('public/assets/book-orari.css'), '#date-step .timezone-row label'],
     [css, '.field-label'], [css, '.live-calendar'], [css, '.reschedule-fields label'], [css, '.weekdays'],
   ]) {
@@ -47,6 +48,11 @@ test('Pattern 27: booking labels and weekdays use untracked source case and them
     const values = Object.fromEntries(rules
       .filter(([, selectors]) => selectors.split(',').some(entry => entry.trim() === selector))
       .flatMap(([,, block]) => [...block.matchAll(typography)].map(([, name, value]) => [name, value.trim()])));
+    if (selector === '.details-form .booking-types label') {
+      const heights = rules.filter(([, selectors]) => selectors.trim() === selector)
+        .flatMap(([,, block]) => [...block.matchAll(/\bmin-height\s*:\s*([^;}]+)/g)]);
+      assert.equal(heights.at(-1)?.[1].trim(), '44px', `${selector} minimum target height`);
+    }
     assert.deepEqual(values, {
       'text-transform': 'none',
       'letter-spacing': '0',
