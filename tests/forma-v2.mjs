@@ -33,6 +33,25 @@ function themeValues(theme) {
   return declarations(block[1]);
 }
 
+test('Pattern 27: booking labels and weekdays use untracked source case and theme-specific weight', () => {
+  assert.equal(themeValues('light')['--bk-fw-label'], '600', 'light booking label weight');
+  assert.equal(themeValues('dark')['--bk-fw-label'], '500', 'dark booking label weight');
+
+  const rules = [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)];
+  const typography = /\b(text-transform|letter-spacing|font-weight)\s*:\s*([^;}]+)/g;
+  for (const selector of ['.field-label', '.live-calendar', '.reschedule-fields label', '.weekdays']) {
+    // Merge equally specific, exact-selector declarations in source order.
+    const values = Object.fromEntries(rules
+      .filter(([, selectors]) => selectors.split(',').some(entry => entry.trim() === selector))
+      .flatMap(([,, block]) => [...block.matchAll(typography)].map(([, name, value]) => [name, value.trim()])));
+    assert.deepEqual(values, {
+      'text-transform': 'none',
+      'letter-spacing': '0',
+      'font-weight': 'var(--bk-fw-label)',
+    }, selector);
+  }
+});
+
 test('no pure black in shipped CSS or vendored token/component CSS', () => {
   const forbidden = /#000\b|#000000|(?<![-\w])black\b|rgb\(\s*0\s*,\s*0\s*,\s*0\s*\)|rgba\(\s*0\s*,\s*0\s*,\s*0\s*,/i;
   for (const path of shippedCSS) assert.doesNotMatch(read(path), forbidden, path);
