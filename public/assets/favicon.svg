@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <title>book — pagina di calendario</title>
+  <rect width="32" height="32" rx="7" fill="#130e0b"/>
+  <path d="M6 10H26V26H6ZM10 14V22H22V14Z" fill="#c3a8e0" fill-rule="evenodd"/>
+  <path d="M10 6H12V10H10ZM20 6H22V10H20ZM16 16H20V20H16Z" fill="#c3a8e0"/>
+</svg>
