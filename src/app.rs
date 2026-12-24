@@ -1576,10 +1576,17 @@ async fn public_handler(State(app): State<Arc<App>>, request: Request<Body>) -> 
         for (k, v) in &query {
             url.query_pairs_mut().append_pair(k, v);
         }
+        // The private service answers GET only. Ask it with GET for HEAD; the server
+        // sends this response's headers and length without its body.
+        let forwarded = if method == Method::HEAD {
+            Method::GET
+        } else {
+            method.clone()
+        };
         let mut req = app
             .providers
             .client
-            .request(method.clone(), url)
+            .request(forwarded, url)
             .timeout(Duration::from_secs(30));
         if method == Method::POST {
             req = req.header("Content-Type", "application/json").body(bytes)
@@ -1599,11 +1606,7 @@ async fn public_handler(State(app): State<Arc<App>>, request: Request<Body>) -> 
                             .is_some_and(|digest| digest.len() == 64 && digest.starts_with(version))
                     })
         });
-        let bytes = if method == Method::HEAD {
-            axum::body::Bytes::new()
-        } else {
-            upstream.bytes().await?
-        };
+        let bytes = upstream.bytes().await?;
         let mut r = Response::builder()
             .status(code)
             .header(

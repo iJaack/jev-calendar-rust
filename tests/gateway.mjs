@@ -29,6 +29,20 @@ test('real gateway serves the booking page and CSP-safe assets with the unchange
  }
  const privatePort=await start('--private',{});
  const publicPort=await start('--public',{INTERNAL_ORIGIN:`http://127.0.0.1:${privatePort}`});
+ // The private service answers GET only, so this needs the real one: a permissive mock hid the failure.
+ const send=(path,method)=>new Promise((resolve,reject)=>{
+  const req=request({hostname:'127.0.0.1',port:publicPort,path,method,headers:{Host:'book.example.test'}},res=>{
+   const chunks=[];res.on('data',chunk=>chunks.push(chunk));
+   res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,body:Buffer.concat(chunks)}));
+  });req.on('error',reject);req.end();
+ });
+ for(const path of ['/','/manage','/privacy','/health','/api/config','/assets/favicon.svg','/assets/missing.js']){
+  const get=await send(path,'GET'),head=await send(path,'HEAD');
+  assert.equal(get.status,path.endsWith('missing.js')?400:200,path);
+  assert.equal(head.status,get.status,path);
+  for(const name of ['content-type','content-length','cache-control','etag','content-security-policy'])assert.equal(head.headers[name],get.headers[name],`${path} ${name}`);
+  assert.equal(head.body.length,0,path);
+ }
  const html=readFileSync(join(root,'public/index.html'),'utf8');
  for(const path of ['/','/assets/book-lang.js','/assets/book-orari.css']){
   const expected=readFileSync(join(root,'public',path==='/'?'index.html':path));
