@@ -52,6 +52,24 @@ test('only the signed-in owner creates, lists and revokes links', async t => {
   assert.deepEqual((await listed(f)).map(i => i.state), ['revoked', 'expired']);
 });
 
+test('a link that can still book stays listed and revocable past 100 newer ones', async t => {
+  const f = await fixture(t);
+  const active = await createLink(f, {guestName: 'Oldest active'}), expired = await createLink(f, {guestName: 'Oldest expired'}), revoked = await createLink(f, {guestName: 'Oldest revoked'});
+  const age = f.store.db.prepare('UPDATE invites SET created_at=? WHERE id=?');
+  for (const link of [active, expired, revoked]) age.run('2020-01-01T00:00:00.000Z', link.id);
+  f.store.db.prepare('UPDATE invites SET expires_at=? WHERE id=?').run('2020-01-15T00:00:00.000Z', expired.id);
+  await call(f, 'DELETE', {id: revoked.id});
+  for (let i = 0; i < 101; i += 1) await createLink(f, {guestName: 'Newer ' + i});
+  const all = await listed(f);
+  assert.equal(all.length, 102, 'The newest 100, plus the two older links still active');
+  assert.ok(all.every(i => i.state === 'active'));
+  assert.equal(all.at(-1).id, active.id);
+  assert.ok(!all.some(i => [expired.id, revoked.id].includes(i.id)), 'Old history stays bounded');
+  assert.equal((await call(f, 'DELETE', {id: active.id})).status, 200);
+  assert.equal((await listed(f)).length, 101);
+  assert.equal((await json(f, '/api/invite/view', {invite: active.token})).code, 'invite_revoked');
+});
+
 test('link fields are strictly validated', async t => {
   const f = await fixture(t);
   const bad = [
@@ -141,13 +159,16 @@ async function dashboard({invites = [], types = [], clipboard} = {}) {
 test('dashboard creates a link, offers to copy it and lists state with revoke', async () => {
   const copied = [];
   const row = (id, state) => ({id, guestName: '<b>' + id + '</b>', topic: 'Topic', durationMinutes: 30, skipCaps: false, state, expiresAt: '2031-01-07T12:00:00Z', link: 'https://book.example.test/#i=' + id});
-  const page = await dashboard({invites: [row('one', 'active'), row('two', 'used'), row('three', 'expired'), row('four', 'revoked')], clipboard: {writeText: async v => copied.push(v)}});
+  const page = await dashboard({invites: [row('one', 'active'), row('two', 'used'), row('three', 'expired'), row('four', 'revoked'), row('five', 'pending'), row('six', 'unavailable'), {...row('seven', 'revoked'), bookingPending: true}], clipboard: {writeText: async v => copied.push(v)}});
   assert.ok(page.get('invite-calendar').classList.contains('hidden'));
   const list = page.get('invite-list');
-  assert.equal(list.children.length, 4);
+  assert.equal(list.children.length, 7);
+  assert.match(list.children[4].textContent, /Not yet confirmed/);
+  assert.match(list.children[5].textContent, /Unavailable: booking type removed/);
+  assert.match(list.children[6].textContent, /Revoked.*booking not yet confirmed/);
   assert.match(list.children[0].textContent, /<b>one<\/b> · Topic.*Active.*30 min.*until 7 January/);
   assert.equal(list.querySelectorAll('b').length, 0, 'Names are text, never markup');
-  assert.deepEqual(list.children.map(li => li.querySelectorAll('button').length), [2, 0, 0, 0]);
+  assert.deepEqual(list.children.map(li => li.querySelectorAll('button').length), [2, 0, 0, 0, 1, 1, 0]);
   page.get('invite-name').value = 'Maya'; page.get('invite-topic').value = 'The grant budget';
   page.get('invite-skip').checked = true;
   await page.fire(page.get('invite-form'), 'submit');
@@ -287,6 +308,53 @@ test('length, type and default title come from the link, not the request', async
   assert.deepEqual([...f.state.eventDestinations.values()].map(d => d.calendar), ['team-work@group.example.test']);
 });
 
+test('a link whose booking type was removed fails closed and can still be revoked', async t => {
+  for (const remaining of [[types[0]], null]) {
+    const f = await fixture(t, {bookingTypes: types, bookingAccounts: true});
+    const link = await createLink(f, {bookingType: 'team1'});
+    const body = {...(await offer(f, link))(0), idempotencyKey: 'synthetic-removed-type'};
+    f.store.putSetting('bookingTypes', remaining);
+    for (const [path, extra] of [['/api/invite/view', {}], ['/api/availability', {}], ['/api/available-dates', {month: '2030-10'}], ['/api/book', body]]) {
+      const reply = await json(f, path, {...rome, date: '2030-10-08', invite: link.token, ...extra});
+      assert.deepEqual([reply.status, reply.code], [400, 'invite_unavailable'], path);
+    }
+    assert.equal(f.state.creationCount, 0);
+    assert.deepEqual(rows(f), []);
+    assert.equal((await listed(f))[0].state, 'unavailable');
+    assert.equal((await call(f, 'DELETE', {id: link.id})).status, 200);
+    assert.equal((await listed(f))[0].state, 'revoked');
+  }
+});
+
+for (const [name, remaining] of [['one type', [types[0]]], ['every type', null], ['a changed destination', [types[0], {...types[1], accountId: 'owner@example.test', calendarId: 'personal-work@group.example.test'}]]]) {
+  for (const invited of [true, false]) test(`${invited ? 'an invited' : 'a public'} retry keeps its stored destination after removing ${name}`, async t => {
+    const f = await fixture(t, {bookingTypes: types, bookingAccounts: true});
+    // One link per booking, so the confirmed and the pending attempt each get their own.
+    const request = async (date, idempotencyKey) => {
+      const invite = invited ? (await createLink(f, {bookingType: 'team1'})).token : undefined;
+      const day = await json(f, '/api/availability', {...rome, date, invite, durationMinutes: 45});
+      return {...rome, ...day.candidates[0], ...guest, date, idempotencyKey, durationMinutes: 45, ...(invited ? {invite} : {bookingType: 'team1'})};
+    };
+    const confirmed = await request('2030-10-08', 'synthetic-kept-confirmed');
+    assert.equal((await json(f, '/api/book', confirmed)).status, 201);
+    const pending = await request('2030-10-09', 'synthetic-kept-pending');
+    f.state.loseCreate = true;
+    assert.equal((await json(f, '/api/book', pending)).status, 503);
+    const events = f.state.creationCount;
+    f.store.putSetting('bookingTypes', remaining);
+    for (const body of [confirmed, pending]) {
+      // Invited requests never choose a type; a public one must not change it.
+      if (!invited) assert.match((await json(f, '/api/book', {...body, bookingType: 'personal'})).code, /^(request_reused|unknown_type)$/);
+      assert.equal((await json(f, '/api/book', {...body, guestEmail: 'other@example.test'})).code, 'request_reused');
+      const replay = await json(f, '/api/book', body);
+      assert.equal(replay.status, 200, JSON.stringify(replay));
+    }
+    assert.equal(f.state.creationCount, events);
+    assert.deepEqual(f.store.db.prepare('SELECT status, booking_type, google_account_id, calendar_id FROM bookings').all().map(r => Object.values(r)),
+      Array(2).fill(['confirmed', 'team1', 'team@team.example.test', 'team-work@group.example.test']));
+  });
+}
+
 async function offer(f, link, date = '2030-10-08') {
   const day = await json(f, '/api/availability', {...rome, date, invite: link.token});
   assert.equal(day.status, 200, JSON.stringify(day));
@@ -336,12 +404,28 @@ test('a pending booking replays after the link is revoked without a second event
   const body = {...(await offer(f, link))(0), idempotencyKey: 'synthetic-replay-pending'};
   f.state.loseCreate = true;
   assert.equal((await json(f, '/api/book', body)).status, 503);
-  assert.equal((await json(f, '/api/invite/view', {invite: link.token})).code, 'invite_used');
+  const newKey = {...body, idempotencyKey: 'synthetic-second-attempt'};
+  const refusals = [['/api/invite/view', {invite: link.token}], ['/api/availability', {...rome, date: '2030-10-09', invite: link.token}], ['/api/available-dates', {...rome, month: '2030-10', invite: link.token}], ['/api/book', newKey]];
+  const refused = async (code, when) => {
+    for (const [path, request] of refusals) assert.equal((await json(f, path, request)).code, code, `${path} ${when}`);
+  };
+  await refused('invite_pending', 'while active');
+  const owner = async () => { const [row] = await listed(f); return [row.state, row.bookingPending]; };
+  assert.deepEqual(await owner(), ['pending', true]);
+  f.store.db.prepare('UPDATE invites SET expires_at=?').run(new Date(Date.now() - 1000).toISOString());
+  assert.deepEqual(await owner(), ['pending', true], 'Expiry does not hide an unconfirmed booking');
+  await refused('invite_pending', 'after expiry');
   await call(f, 'DELETE', {id: link.id});
+  assert.deepEqual(await owner(), ['revoked', true]);
+  await refused('invite_pending', 'after revocation: an unconfirmed booking never invites a second one');
+  assert.deepEqual(rows(f), [['pending', link.id]], 'No new reservation');
   const replay = await json(f, '/api/book', body);
   assert.equal(replay.status, 200, JSON.stringify(replay));
   assert.equal(f.state.creationCount, 1);
   assert.deepEqual(rows(f), [['confirmed', link.id]]);
+  assert.deepEqual((await listed(f)).map(i => [i.state, i.bookingPending]), [['revoked', false]]);
+  await refused('invite_revoked', 'once settled');
+  assert.equal(f.state.creationCount, 1);
 });
 
 test('a cancelled booking frees the link until it expires', async t => {
@@ -507,12 +591,16 @@ const refused = code => ({status: 400, body: {error: 'Raw server English', code}
 for (const [code, en, it] of [
   ['invite_invalid', /not valid/, /non è valido/], ['invite_expired', /expired/, /scaduto/],
   ['invite_revoked', /no longer active/, /non è più attivo/], ['invite_used', /already been used/, /già stato usato/],
+  ['invite_unavailable', /no longer available\. Ask Jaack for a new one/, /non è più disponibile\. Chiedine uno nuovo a Jaack/],
+  ['invite_pending', /not yet confirmed\. Contact Jaack/, /non è ancora confermata\. Contatta Jaack/],
 ]) test(`a link refused as ${code} is explained and never becomes the public page`, async () => {
   for (const [lang, text] of [['en', en], ['it', it]]) {
     const page = await personalPage({lang, replies: {'/api/invite/view': refused(code)}});
     assert.match(page.get('invite-message').textContent, text);
     assert.doesNotMatch(page.get('invite-message').textContent, /Raw/);
-    assert.ok(page.pending() && !page.hidden('invite-state') && !page.hidden('invite-public') && page.hidden('invite-retry'));
+    assert.ok(page.pending() && !page.hidden('invite-state') && page.hidden('invite-retry'));
+    assert.equal(page.hidden('invite-public'), code === 'invite_pending', 'An unconfirmed booking never invites a second one');
+    if (code === 'invite_pending') assert.doesNotMatch(page.get('invite-message').textContent, /invit/i);
     assert.equal(page.get('invite-public').getAttribute('href'), '/');
     assert.deepEqual(page.paths().filter(p => p !== '/api/config'), ['/api/invite/view'], 'No availability is ever asked');
   }
@@ -525,7 +613,7 @@ test('an empty personal link is still a personal link', async () => {
 });
 
 test('a link that stops working while the page is open replaces the calendar', async () => {
-  for (const [path, code] of [['/api/available-dates', 'invite_expired'], ['/api/availability', 'invite_revoked'], ['/api/book', 'invite_used']]) {
+  for (const [path, code] of [['/api/available-dates', 'invite_expired'], ['/api/availability', 'invite_revoked'], ['/api/book', 'invite_used'], ['/api/book', 'invite_pending']]) {
     // Without prepared slots the day view is asked for separately.
     const replies = path === '/api/availability' ? {'/api/available-dates': {body: {dates: ['2030-10-08']}}} : {};
     const page = await personalPage({replies: {...replies, [path]: refused(code)}});
@@ -534,7 +622,7 @@ test('a link that stops working while the page is open replaces the calendar', a
       page.get('slots').querySelector('.next-button').click();
       await page.fire(page.get('booking-form'), 'submit');
     }
-    assert.ok(page.pending() && !page.hidden('invite-public'), path);
+    assert.ok(page.pending() && page.hidden('invite-public') === (code === 'invite_pending'), path);
   }
 });
 

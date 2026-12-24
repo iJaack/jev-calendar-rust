@@ -99,6 +99,28 @@ test('an invited booking stored before the question replays without one', async 
   assert.equal(replay.status, 200, JSON.stringify(replay));
 });
 
+test('an unconfirmed invited booking stored before the question replays after its type is removed', async t => {
+  const bookingTypes = [
+    {id: 'personal', label: 'Personal', accountId: 'owner@example.test', calendarId: 'primary', default: true},
+    {id: 'team1', label: 'Team1', accountId: 'team@team.example.test', calendarId: 'team-work@group.example.test'},
+  ];
+  const f = await fixture(t, {bookingTypes, bookingAccounts: true});
+  const invite = await createLink(f, {bookingType: 'team1'});
+  const request = await offer(f, {invite});
+  f.state.loseCreate = true;
+  assert.equal((await json(f, '/api/book', {...request, brief: answer})).status, 503);
+  f.store.db.prepare('UPDATE bookings SET brief=NULL').run();
+  f.store.putSetting('bookingTypes', [bookingTypes[0]]);
+  // The unconfirmed booking is reported before the missing answer, so no second one is invited.
+  assert.equal((await json(f, '/api/book', {...request, idempotencyKey: 'synthetic-second-attempt'})).code, 'invite_pending');
+  assert.equal((await json(f, '/api/book', {...request, brief: answer})).code, 'request_reused');
+  const replay = await json(f, '/api/book', request);
+  assert.equal(replay.status, 200, JSON.stringify(replay));
+  assert.equal(f.state.creationCount, 1);
+  assert.deepEqual(stored(f), [null]);
+  assert.deepEqual([...f.state.eventDestinations.values()].map(d => d.calendar), ['team-work@group.example.test']);
+});
+
 const upcoming = async (f, headers = f.owner) => fetch(f.origin + '/api/meetings', {headers, redirect: 'manual'});
 
 test('only the signed-in owner lists upcoming meetings with their answers', async t => {

@@ -58,6 +58,8 @@ function bookingError(lang, code) {
     invite_invalid: ['This personal link is not valid. Ask Jaack for a new one.', 'Questo link personale non è valido. Chiedine uno nuovo a Jaack.'],
     invite_expired: ['This personal link has expired. Ask Jaack for a new one.', 'Questo link personale è scaduto. Chiedine uno nuovo a Jaack.'],
     invite_revoked: ['This personal link is no longer active. Ask Jaack for a new one.', 'Questo link personale non è più attivo. Chiedine uno nuovo a Jaack.'],
+    invite_unavailable: ['This personal link is no longer available. Ask Jaack for a new one.', 'Questo link personale non è più disponibile. Chiedine uno nuovo a Jaack.'],
+    invite_pending: ['The booking made with this link is not yet confirmed. Contact Jaack before booking again.', 'La prenotazione fatta con questo link non è ancora confermata. Contatta Jaack prima di prenotare di nuovo.'],
     invite_used: ['This personal link has already been used. The calendar invitation has the links to change that meeting.', "Questo link personale è già stato usato. L'invito in calendario ha i link per modificare quell'incontro."],
     rate_limited: ['Too many requests. Please try again later.', 'Troppe richieste. Riprova più tardi.'],
     service_unavailable: ['Booking is temporarily unavailable. Please try again.', 'Le prenotazioni non sono disponibili al momento. Riprova.'],
@@ -347,7 +349,7 @@ async function loadMonth(preferredDate = null) {
     if (result.partial && requestId === state.monthRequest) setStatus($('availability-status'), t('partial'));
   } catch (error) {
     if (requestId !== state.monthRequest) return;
-    if (error.code?.startsWith('invite_')) return showBadLink(error.message);
+    if (error.code?.startsWith('invite_')) return showBadLink(error);
     setStatus($('availability-status'), error instanceof TypeError ? t('unavailable') : `${t('unavailable')}: ${error.message}`, true);
     $('retry-dates').classList.remove('hidden');
     setTimesDateMessage('unavailable');
@@ -411,7 +413,7 @@ async function selectDate(date, preserveChoice = false) {
     expireAvailability(key, entry, requestId);
   } catch (error) {
     if (requestId !== state.availabilityRequest) return;
-    if (error.code?.startsWith('invite_')) return showBadLink(error.message);
+    if (error.code?.startsWith('invite_')) return showBadLink(error);
     if (error.invalidatePreview) {
       clearAvailabilityTimers();
       state.availabilityCache.clear();
@@ -570,7 +572,7 @@ $('booking-form').addEventListener('submit', async (event) => {
     if (result.booking.managementUrl) { $('manage-booking').href = result.booking.managementUrl; $('manage-booking').classList.remove('hidden'); }
     if (result.booking.meetLink) { $('meet-link').href = result.booking.meetLink; $('meet-link').classList.remove('hidden'); }
   } catch (error) {
-    if (error.code?.startsWith('invite_')) return showBadLink(error.message);
+    if (error.code?.startsWith('invite_')) return showBadLink(error);
     setStatus($('booking-status'), error instanceof TypeError ? t('unavailable') : error.message, true);
   } finally {
     state.submitting = false;
@@ -586,12 +588,13 @@ function showInviteState(message, action = '') {
   for (const id of ['invite-retry', 'invite-public']) $(id).classList.toggle('hidden', id !== action);
 }
 
-// A link that cannot book says why and offers the public page as a separate visit.
-function showBadLink(message) {
+// A link that cannot book says why and offers the public page as a separate visit,
+// except while its booking is unconfirmed: a second booking there could double it.
+function showBadLink({ message, code }) {
   clearAvailabilityTimers();
   ++state.monthRequest; ++state.availabilityRequest;
   state.choice = null;
-  showInviteState(message, 'invite-public');
+  showInviteState(message, code === 'invite_pending' ? '' : 'invite-public');
 }
 
 function showPersonalPage(invite) {
@@ -615,7 +618,7 @@ async function loadInvite() {
       body: JSON.stringify({ invite: state.invite }),
     });
   } catch (error) {
-    if (error.code?.startsWith('invite_')) return showBadLink(error.message);
+    if (error.code?.startsWith('invite_')) return showBadLink(error);
     // Offline, rate limited or an outage says nothing about the link.
     return showInviteState(error instanceof TypeError ? t('inviteFailed') : error.message, 'invite-retry');
   }

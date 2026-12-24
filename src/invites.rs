@@ -25,8 +25,10 @@ fn line(input: &Value, key: &str, max: usize, message: &'static str) -> Result<S
 fn state(row: &Value) -> &'static str {
     if !row["revokedAt"].is_null() {
         "revoked"
-    } else if row["used"] == 1 {
+    } else if row["bookingStatus"] == "confirmed" {
         "used"
+    } else if row["bookingStatus"] == "pending" {
+        "pending"
     } else if epoch(&text(row, "expiresAt")).is_none_or(|t| t <= now()) {
         "expired"
     } else {
@@ -34,17 +36,45 @@ fn state(row: &Value) -> &'static str {
     }
 }
 
-/// Refuses any link that cannot take a new booking.
+/// Refuses any link that cannot take a new booking. An unconfirmed booking is
+/// reported first, so a revoked or expired link never invites a second one.
 pub(crate) fn usable(row: &Value) -> Result<()> {
-    match state(row) {
+    let refusal = if row["bookingStatus"] == "pending" {
+        "pending"
+    } else {
+        state(row)
+    };
+    match refusal {
         "active" => Ok(()),
         "used" => Err(anyhow!("This personal link has already been used.")),
+        "pending" => Err(anyhow!(
+            "The booking made with this link is not yet confirmed. Please contact Jaack."
+        )),
         "revoked" => Err(anyhow!("This personal link is no longer active.")),
         _ => Err(anyhow!("This personal link has expired.")),
     }
 }
 
+/// A link made for a booking type that is no longer offered cannot book, and
+/// must never fall through to another calendar.
+fn state_with(row: &Value, types: &[Value]) -> &'static str {
+    let offered =
+        row["bookingType"].is_null() || types.iter().any(|t| t["id"] == row["bookingType"]);
+    match state(row) {
+        "active" if !offered => "unavailable",
+        other => other,
+    }
+}
+
 impl App {
+    fn offered(&self, row: &Value) -> Result<()> {
+        usable(row)?;
+        ensure!(
+            state_with(row, &self.invite_types()?) == "active",
+            "This personal link is no longer available. Please ask Jaack for a new one."
+        );
+        Ok(())
+    }
     /// The link a request names. `None` only when the field is absent: anything
     /// sent in it must verify, so a bad link never falls back to public rules.
     pub(crate) fn invite(&self, input: &Value) -> Result<Option<Value>> {
@@ -63,7 +93,7 @@ impl App {
         let Some(row) = self.invite(input)? else {
             return Ok((request, false));
         };
-        usable(&row)?;
+        self.offered(&row)?;
         request["durationMinutes"] = row["durationMinutes"].clone();
         Ok((request, row["skipCaps"] == 1))
     }
@@ -79,7 +109,7 @@ impl App {
         let row = self
             .invite(input)?
             .ok_or_else(|| anyhow!("This personal link is invalid."))?;
-        usable(&row)?;
+        self.offered(&row)?;
         Ok(
             json!({"guestName":row["guestName"],"topic":row["topic"],"durationMinutes":row["durationMinutes"],"bookingTypeLabel":Self::type_label(&self.invite_types()?, &row["bookingType"]),"expiresAt":row["expiresAt"]}),
         )
@@ -96,7 +126,7 @@ impl App {
         let replay = prior["inviteId"] == row["id"]
             && (prior["status"] == "confirmed" || prior["status"] == "pending");
         if !replay {
-            usable(row)?;
+            self.offered(row)?;
         }
         let length = epoch(&text(input, "end"))
             .zip(epoch(&text(input, "start")))
@@ -134,7 +164,7 @@ impl App {
     }
     fn owner_invite(&self, row: &Value, types: &[Value]) -> Value {
         let token = crypto::invite_token(&self.secret, &text(row, "id"));
-        json!({"id":row["id"],"guestName":row["guestName"],"topic":row["topic"],"durationMinutes":row["durationMinutes"],"bookingType":row["bookingType"],"bookingTypeLabel":Self::type_label(types, &row["bookingType"]),"skipCaps":row["skipCaps"] == 1,"createdAt":row["createdAt"],"expiresAt":row["expiresAt"],"state":state(row),"link":format!("{}/#i={token}", self.origin)})
+        json!({"id":row["id"],"guestName":row["guestName"],"topic":row["topic"],"durationMinutes":row["durationMinutes"],"bookingType":row["bookingType"],"bookingTypeLabel":Self::type_label(types, &row["bookingType"]),"skipCaps":row["skipCaps"] == 1,"createdAt":row["createdAt"],"expiresAt":row["expiresAt"],"state":state_with(row, types),"bookingPending":row["bookingStatus"] == "pending","link":format!("{}/#i={token}", self.origin)})
     }
     pub(crate) fn invites(&self) -> Result<Value> {
         let types = self.invite_types()?;

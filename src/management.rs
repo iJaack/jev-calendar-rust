@@ -318,7 +318,10 @@ impl App {
         };
         let brief = brief(input)?;
         let types = self.booking_types()?;
-        let selected = if let Some(types) = types.as_array() {
+        // A pending or confirmed booking already has its destination, so a retry
+        // does not depend on what is configured today.
+        let stored = matches!(prior["status"].as_str(), Some("pending" | "confirmed"));
+        let selected = if let Some(types) = types.as_array().filter(|_| !stored) {
             ensure!(
                 input["bookingType"].is_null() || input["bookingType"].is_string(),
                 InvalidBookingType("Booking type must be text")
@@ -337,7 +340,25 @@ impl App {
             Value::Null
         };
         // A retry retains its persisted destination even after configuration changes.
-        let booking_type = if types.is_null() {
+        let asked = &input["bookingType"];
+        let booking_type = if stored {
+            // Naming another type is a different request. Disabled types have
+            // always ignored the field for bookings stored without one.
+            if asked.is_null() || (types.is_null() && prior["bookingType"].is_null()) {
+                prior["bookingType"].clone()
+            } else {
+                ensure!(
+                    asked.is_string(),
+                    InvalidBookingType("Booking type must be text")
+                );
+                ensure!(
+                    *asked == prior["bookingType"]
+                        || array(&types).iter().any(|entry| entry["id"] == *asked),
+                    InvalidBookingType("Unknown booking type")
+                );
+                asked.clone()
+            }
+        } else if types.is_null() {
             prior["bookingType"].clone()
         } else {
             selected["id"].clone()
@@ -347,7 +368,7 @@ impl App {
         } else {
             prior["calendarId"].clone()
         };
-        let account = if !prior["googleAccountId"].is_null() {
+        let account = if stored || !prior["googleAccountId"].is_null() {
             prior["googleAccountId"].clone()
         } else if !selected.is_null() {
             selected["accountId"].clone()

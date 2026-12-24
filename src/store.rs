@@ -118,7 +118,7 @@ fn put(c: &Connection, key: &str, value: &Value) -> Result<()> {
     )?;
     Ok(())
 }
-const INVITE: &str = "SELECT id,guest_name AS guestName,topic,duration_minutes AS durationMinutes,booking_type AS bookingType,skip_caps AS skipCaps,created_at AS createdAt,expires_at AS expiresAt,revoked_at AS revokedAt,EXISTS(SELECT 1 FROM bookings WHERE idempotency_key=invites.booking_key AND status IN ('pending','confirmed')) AS used FROM invites";
+const INVITE: &str = "SELECT id,guest_name AS guestName,topic,duration_minutes AS durationMinutes,booking_type AS bookingType,skip_caps AS skipCaps,created_at AS createdAt,expires_at AS expiresAt,revoked_at AS revokedAt,(SELECT status FROM bookings WHERE idempotency_key=invites.booking_key) AS bookingStatus FROM invites";
 fn check_slot(c: &Connection, v: &Value, exclude: &str) -> Result<()> {
     for row in rows(
         c,
@@ -330,10 +330,12 @@ CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY,guest_name TEXT NOT NULL
             .next()
             .unwrap_or(Value::Null))
     }
+    /// The newest 100, plus every older link that could still take a booking
+    /// once any unconfirmed one fails, so the owner can always revoke it.
     pub fn invites(&self) -> Result<Vec<Value>> {
         self.query(
-            &format!("{INVITE} ORDER BY created_at DESC,id DESC LIMIT 100"),
-            &[],
+            &format!("{INVITE} WHERE id IN (SELECT id FROM invites ORDER BY created_at DESC,id DESC LIMIT 100) OR (revoked_at IS NULL AND expires_at>? AND NOT EXISTS(SELECT 1 FROM bookings WHERE idempotency_key=invites.booking_key AND status='confirmed')) ORDER BY created_at DESC,id DESC"),
+            &[&iso(now())],
         )
     }
     /// False when there is no such link. Revoking twice keeps the first time.
@@ -656,6 +658,17 @@ mod invite_storage_tests {
             db.reserve(&attempt("first", 7), Some("link")).unwrap()["inviteId"],
             "link"
         );
+        let refused = db.reserve(&attempt("second", 9), Some("link")).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "The booking made with this link is not yet confirmed. Please contact Jaack."
+        );
+        assert_eq!(count(), 1);
+        db.execute(
+            "UPDATE bookings SET status='confirmed' WHERE idempotency_key='first'",
+            &[],
+        )
+        .unwrap();
         let refused = db.reserve(&attempt("second", 9), Some("link")).unwrap_err();
         assert_eq!(
             refused.to_string(),
