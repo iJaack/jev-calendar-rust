@@ -75,7 +75,7 @@ Italian public holidays (1 and 6 January, Easter Monday, 25 April, 1 May, 2 June
 
 ## Load limits
 
-In capped load modes, pending and confirmed bookings count against both the daily cap of their host civil day and the weekly cap. Cancelled and failed bookings count against neither. An unfinished reschedule holds its old and new day until it is settled. Rescheduling and same-key retries discount only the stored booking itself, chosen by the server, while calendar conflicts still apply. A link that skips load limits is unaffected, and its bookings count against the public limits.
+In capped load modes, pending and confirmed bookings count against both the daily cap of their host civil day and the weekly cap. Cancelled and failed bookings count against neither. An unfinished reschedule holds its old and new day until it is settled. Rescheduling and same-key retries discount only the stored booking itself, chosen by the server, while calendar conflicts still apply. The stored booking also keeps one place on each day it holds, however the week ranks later, and a saved move or pending creation retries at its exact time. Every other rule, including conflicts, hours, notice and closures, is checked again. A link that skips load limits is unaffected, and its bookings count against the public limits.
 
 ## Link previews
 

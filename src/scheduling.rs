@@ -163,6 +163,12 @@ pub(crate) fn window_candidates(v: &Value, start: i64, end: i64) -> Vec<Value> {
     if duration <= 0 {
         return vec![];
     }
+    // `exact` asks only whether one already held time still passes every rule.
+    let exact = v["exact"]["start"]
+        .as_str()
+        .and_then(epoch)
+        .zip(v["exact"]["end"].as_str().and_then(epoch));
+    let (start, end) = exact.map_or((start, end), |(a, b)| (start.max(a), end.min(b)));
     let mut cursor = start;
     let cutoff = v["notBefore"].as_i64().unwrap_or(i64::MIN);
     let limit = v["limit"].as_u64().unwrap_or(12) as usize;
