@@ -219,7 +219,7 @@ async function bookingTypeFrontend(t,bookingTypes) {
  // Select a synthetic offer, as the existing preview tests do, then use the real
  // details form and its registered submit handler without replacing that code.
  vm.runInContext(`state.selectedDate='2030-10-07';showDetails(${JSON.stringify(slot)});`,context);
- document.getElementById('guest-name').value='Synthetic Guest';document.getElementById('guest-email').value='guest@example.test';
+ document.getElementById('guest-name').value='Synthetic Guest';document.getElementById('guest-email').value='guest@example.test';document.getElementById('meeting-brief').value='Synthetic decision';
  const form=document.getElementById('booking-form');
  return {document,calls,form,html,origin,async submit(){
   if(!form.checkValidity())return false;

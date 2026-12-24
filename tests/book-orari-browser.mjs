@@ -57,7 +57,7 @@ export default async (page, { captureScreenshots = true, round5Only = false, pat
     else if (url.pathname === '/api/book') {
       bookRequests++;
       if (bookMode === 'pending') await new Promise(resolve => { releaseBooking = resolve; });
-      if (bookMode === 'conflict') return route.fulfill({ status: 409, json: { error: 'busy' } });
+      if (bookMode === 'conflict') return route.fulfill({ status: 409, json: { error: 'busy', code: 'slot_unavailable' } });
       data = { booking: { meetingTitle: body.meetingTitle || 'Synthetic meeting', meetLink: 'https://meet.example.com/synthetic', managementUrl: '/manage#synthetic' } };
     } else throw new Error('Unexpected synthetic API request');
     await route.fulfill({ json: data });
@@ -150,6 +150,7 @@ export default async (page, { captureScreenshots = true, round5Only = false, pat
     await page.locator('#guest-name').fill('Synthetic Guest');
     await page.locator('#guest-email').fill('nome@example.com');
     await page.locator('#meeting-title').fill('Synthetic meeting');
+    await page.locator('#meeting-brief').fill('Synthetic decision');
     await page.locator('.confirm-button').click();
     await page.locator('#success-step').waitFor();
     check(await page.locator('#success-summary .date-plate').getAttribute('aria-label') === fullDate, `${lang}: confirmation names the full viewer date`);
@@ -390,7 +391,7 @@ export default async (page, { captureScreenshots = true, round5Only = false, pat
   await prepare('en',466,'chiaro'); await details(466);
   const beforeInvalid = bookRequests;
   await page.locator('.confirm-button').click(); check(bookRequests === beforeInvalid, 'native form validation prevents incomplete booking');
-  await page.locator('#guest-name').fill('Alex Rivera'); await page.locator('#guest-email').fill('nome@example.com');
+  await page.locator('#guest-name').fill('Alex Rivera'); await page.locator('#guest-email').fill('nome@example.com'); await page.locator('#meeting-brief').fill('Synthetic decision');
   const namedAction = await page.locator('.confirm-button').innerText();
   const beforePending = bookRequests;
   bookMode = 'pending'; await page.locator('.confirm-button').click();
@@ -410,7 +411,7 @@ export default async (page, { captureScreenshots = true, round5Only = false, pat
   // Distinct empty/error states and retry, also without live backend data.
   for (const kind of ['emptyMonth', 'emptyDay']) {
     scenario = kind; await page.goto(`${origin}/?lang=it`);
-    await page.waitForFunction(() => !document.querySelector('#times-date').textContent.includes('controllando'));
+    await page.waitForFunction(() => !document.querySelector('#times-date-message:not([hidden])')?.textContent.includes('controllando'));
     const message = page.locator(kind === 'emptyMonth' ? '#times-date-message' : '.times-empty');
     await message.waitFor();
     check((await message.innerText()).includes(kind === 'emptyMonth' ? 'Scegli una data' : 'Nessun orario'), `${kind}: translated empty state`);

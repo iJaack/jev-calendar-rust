@@ -25,11 +25,15 @@ pub(crate) fn code(message: &str) -> Option<&'static str> {
         | "Invalid calendar range"
         | "A strong idempotency key is required"
         | "Booking type must be text"
+        | "The answer must be text"
         | "Meeting title must be text"
         | "Choose cancel or reschedule." => "invalid_request",
         "A valid name and email are required" => "guest_details",
         "Meeting title must be 200 characters or fewer" => "title_too_long",
         "Meeting title must be a single line" => "title_single_line",
+        "Say what we should decide" => "brief_required",
+        "The answer must be 240 characters or fewer" => "brief_too_long",
+        "The answer must be a single line" => "brief_single_line",
         "Unknown booking type" => "unknown_type",
         "That slot is no longer available"
         | "That time is no longer available. Choose another time."

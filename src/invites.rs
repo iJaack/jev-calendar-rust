@@ -135,6 +135,11 @@ impl App {
             length == row["durationMinutes"].as_i64().map(|m| m * 60_000),
             "Invalid booking request"
         );
+        // A replay is compared with what was stored; a new booking must answer.
+        ensure!(
+            replay || !input["brief"].is_null(),
+            "Say what we should decide"
+        );
         let mut request = input.clone();
         request["durationMinutes"] = row["durationMinutes"].clone();
         request["bookingType"] = row["bookingType"].clone();

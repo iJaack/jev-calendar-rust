@@ -1058,6 +1058,7 @@ impl App {
             if method != Method::GET {
                 return Ok(error(405, "Method not allowed"));
             }
+            let include_brief = query.get("include").is_some_and(|v| v == "brief");
             if path == "/api/integrations/jaack-os/bookings" {
                 let limit = query
                     .get("limit")
@@ -1076,7 +1077,10 @@ impl App {
                 if !(1..=100).contains(&limit) || !(0..=10000).contains(&offset) {
                     return Ok(error(400, "Invalid pagination"));
                 }
-                return Ok(response(200, self.db.list_owner(limit, offset)?));
+                return Ok(response(
+                    200,
+                    self.db.list_owner(limit, offset, include_brief)?,
+                ));
             }
             let id = path
                 .strip_prefix("/api/integrations/jaack-os/bookings/")
@@ -1088,7 +1092,10 @@ impl App {
             return Ok(if record.is_null() {
                 error(404, "Booking not found")
             } else {
-                response(200, json!({"booking":Store::owner(&record)}))
+                response(
+                    200,
+                    json!({"booking":Store::owner_read(&record, include_brief)}),
+                )
             });
         }
         if path == "/api/google/accounts" {
@@ -1144,6 +1151,7 @@ impl App {
         }
         if [
             "/api/invites",
+            "/api/meetings",
             "/api/settings",
             "/api/workload",
             "/api/workload/refresh",
@@ -1176,6 +1184,9 @@ impl App {
                     error(404, "Personal link not found.")
                 });
             }
+        }
+        if method == Method::GET && path == "/api/meetings" {
+            return Ok(response(200, json!({"meetings":self.db.upcoming()?})));
         }
         if method == Method::GET && path == "/api/settings" {
             return Ok(response(200, self.settings()?));

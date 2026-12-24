@@ -45,6 +45,9 @@ function bookingError(lang, code) {
     guest_details: ['Enter a valid name and email.', 'Inserisci un nome e un indirizzo email validi.'],
     title_too_long: ['The meeting title must be 200 characters or fewer.', "Il titolo dell'incontro può avere al massimo 200 caratteri."],
     title_single_line: ['The meeting title must be a single line.', "Il titolo dell'incontro deve stare su una riga."],
+    brief_required: ['Say what we should decide.', 'Scrivi cosa dobbiamo decidere.'],
+    brief_too_long: ['The answer to “What should we decide?” must be 240 characters or fewer.', 'La risposta a “Cosa dobbiamo decidere?” può avere al massimo 240 caratteri.'],
+    brief_single_line: ['The answer to “What should we decide?” must be a single line.', 'La risposta a “Cosa dobbiamo decidere?” deve stare su una riga.'],
     unknown_type: ['Reload the page and choose what the meeting is for again.', "Ricarica la pagina e scegli di nuovo di che si tratta."],
     slot_unavailable: [bookingText('en', 'conflict'), bookingText('it', 'conflict')],
     booking_cancelled: ['This booking was cancelled. Reload the page to start a new one.', 'Questa prenotazione è stata annullata. Ricarica la pagina per farne una nuova.'],
@@ -541,6 +544,7 @@ $('booking-form').addEventListener('submit', async (event) => {
       guestName: $('guest-name').value,
       guestEmail: $('guest-email').value,
       meetingTitle: $('meeting-title').value,
+      brief: $('meeting-brief').value,
       invite: state.invite,
     };
     const selectedType = $('booking-form').querySelector('input[name="bookingType"]:checked');
