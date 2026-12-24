@@ -313,10 +313,12 @@ CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY,guest_name TEXT NOT NULL
             .next()
             .unwrap_or(Value::Null))
     }
+    /// The newest 100, plus every older link that could still take a booking
+    /// once any unconfirmed one fails, so the owner can always revoke it.
     pub fn invites(&self) -> Result<Vec<Value>> {
         self.query(
-            &format!("{INVITE} ORDER BY created_at DESC,id DESC LIMIT 100"),
-            &[],
+            &format!("{INVITE} WHERE id IN (SELECT id FROM invites ORDER BY created_at DESC,id DESC LIMIT 100) OR (revoked_at IS NULL AND expires_at>? AND NOT EXISTS(SELECT 1 FROM bookings WHERE idempotency_key=invites.booking_key AND status='confirmed')) ORDER BY created_at DESC,id DESC"),
+            &[&iso(now())],
         )
     }
     /// False when there is no such link. Revoking twice keeps the first time.

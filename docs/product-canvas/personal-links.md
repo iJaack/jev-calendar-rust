@@ -21,7 +21,7 @@ Baseline (27481f1): Rust 72, providers 65, http-compat 6, gateway 2, frontend 22
 
 | ID | Outcome | Acceptance | Verification |
 | --- | --- | --- | --- |
-| F1 | Owner creates, lists and revokes links | Dashboard form: who, topic, length 30/45/60, booking type, skip load limits. Expires after 14 days. Owner session and same-origin intent required; never reachable through the public gateway. | Integration, gateway denial, DOM |
+| F1 | Owner creates, lists and revokes links | Dashboard form: who, topic, length 30/45/60, booking type, skip load limits. Expires after 14 days. Owner session and same-origin intent required; never reachable through the public gateway. The list holds the newest 100 plus every older unrevoked, unexpired link without a confirmed booking | Integration, gateway denial, DOM |
 | F2 | Guest sees a page made for them | `/#i=<token>` shows name, topic, fixed length; name prefilled and editable; no duration or type choice | DOM, browser |
 | F3 | The server decides | Length, type and cap skipping come from the stored invite, never from the request. Skipping caps means load mode `normal`: conflicts, buffers, notice, hours, holidays, travel days and workload bands still apply. | Integration |
 | F4 | One booking per link | Claimed inside the reservation transaction. Same idempotency key replays safely. A cancelled or failed booking frees the link until it expires. Two concurrent bookings: exactly one wins. | Integration |

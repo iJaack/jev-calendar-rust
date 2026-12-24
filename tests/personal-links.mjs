@@ -52,6 +52,24 @@ test('only the signed-in owner creates, lists and revokes links', async t => {
   assert.deepEqual((await listed(f)).map(i => i.state), ['revoked', 'expired']);
 });
 
+test('a link that can still book stays listed and revocable past 100 newer ones', async t => {
+  const f = await fixture(t);
+  const active = await createLink(f, {guestName: 'Oldest active'}), expired = await createLink(f, {guestName: 'Oldest expired'}), revoked = await createLink(f, {guestName: 'Oldest revoked'});
+  const age = f.store.db.prepare('UPDATE invites SET created_at=? WHERE id=?');
+  for (const link of [active, expired, revoked]) age.run('2020-01-01T00:00:00.000Z', link.id);
+  f.store.db.prepare('UPDATE invites SET expires_at=? WHERE id=?').run('2020-01-15T00:00:00.000Z', expired.id);
+  await call(f, 'DELETE', {id: revoked.id});
+  for (let i = 0; i < 101; i += 1) await createLink(f, {guestName: 'Newer ' + i});
+  const all = await listed(f);
+  assert.equal(all.length, 102, 'The newest 100, plus the two older links still active');
+  assert.ok(all.every(i => i.state === 'active'));
+  assert.equal(all.at(-1).id, active.id);
+  assert.ok(!all.some(i => [expired.id, revoked.id].includes(i.id)), 'Old history stays bounded');
+  assert.equal((await call(f, 'DELETE', {id: active.id})).status, 200);
+  assert.equal((await listed(f)).length, 101);
+  assert.equal((await json(f, '/api/invite/view', {invite: active.token})).code, 'invite_revoked');
+});
+
 test('link fields are strictly validated', async t => {
   const f = await fixture(t);
   const bad = [
