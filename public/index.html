@@ -27,7 +27,7 @@
     <link rel="stylesheet" href="/assets/jaack/jaack.css?v=fd35a96d50b6255c">
     <link rel="stylesheet" href="/assets/jaack-local.css?v=3c714616e4869df1">
     <link rel="stylesheet" href="/assets/app.css?v=4679a238ba126485">
-    <link rel="stylesheet" href="/assets/book-orari.css?v=4cef5152e772354d">
+    <link rel="stylesheet" href="/assets/book-orari.css?v=4026c19402c24ecf">
     <script src="/assets/jaack/jaack.js?v=0e5b832cc9f88ad4" defer></script>
     <script src="/assets/jaack-local.js?v=d7672b03314e3897" defer></script>
 
@@ -43,6 +43,8 @@
     <main class="jk-page" id="scheduler" tabindex="-1">
       <div class="invite-state hidden" id="invite-state">
         <p id="invite-message" role="status"></p>
+        <button type="button" class="retry-dates hidden" id="invite-retry"><span class="lang-en">Try again</span><span class="lang-it">Riprova</span></button>
+        <a class="hidden" id="invite-public" href="/"><span class="lang-en">Go to the public booking page</span><span class="lang-it">Vai alla pagina di prenotazione pubblica</span></a>
       </div>
       <div class="jk-chs">
         <section class="jk-ch" aria-labelledby="book-title">
@@ -148,6 +150,6 @@
       </div>
       <footer class="booking-footer"><span>Giacomo Barbieri / Jaack · <a href="/privacy">Privacy</a></span><span id="demo-note"></span></footer>
     </main>
-    <script type="module" src="/assets/public.js?v=48d27595ab74d318"></script>
+    <script type="module" src="/assets/public.js?v=6c639396414616a1"></script>
   </body>
 </html>

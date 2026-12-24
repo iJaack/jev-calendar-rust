@@ -423,7 +423,7 @@ async function personalPage({hash = '#i=synthetic', lang = 'en', replies = {}} =
       calls.push({path, body: options?.body && JSON.parse(options.body)});
       const reply = answers[path];
       if (reply.gate) await reply.gate;
-      if (reply.offline) { reply.offline -= 1; throw new TypeError('Failed to fetch'); }
+      if (reply.offline) { reply.offline -= 1; throw new (vm.runInContext('TypeError', context))('Failed to fetch'); }
       return {ok: !reply.status || reply.status < 400, json: async () => reply.body};
     },
   });
@@ -494,4 +494,52 @@ test('a normal visit is unchanged and any change of link reloads the page', asyn
   let prevented = false;
   for (const fn of page.document.querySelector('.skip-link').listeners.click) fn({preventDefault: () => { prevented = true; }});
   assert.ok(prevented, 'Skipping to the booking keeps the link in the address');
+});
+
+const refused = code => ({status: 400, body: {error: 'Raw server English', code}});
+for (const [code, en, it] of [
+  ['invite_invalid', /not valid/, /non è valido/], ['invite_expired', /expired/, /scaduto/],
+  ['invite_revoked', /no longer active/, /non è più attivo/], ['invite_used', /already been used/, /già stato usato/],
+]) test(`a link refused as ${code} is explained and never becomes the public page`, async () => {
+  for (const [lang, text] of [['en', en], ['it', it]]) {
+    const page = await personalPage({lang, replies: {'/api/invite/view': refused(code)}});
+    assert.match(page.get('invite-message').textContent, text);
+    assert.doesNotMatch(page.get('invite-message').textContent, /Raw/);
+    assert.ok(page.pending() && !page.hidden('invite-state') && !page.hidden('invite-public') && page.hidden('invite-retry'));
+    assert.equal(page.get('invite-public').getAttribute('href'), '/');
+    assert.deepEqual(page.paths().filter(p => p !== '/api/config'), ['/api/invite/view'], 'No availability is ever asked');
+  }
+});
+
+test('an empty personal link is still a personal link', async () => {
+  const page = await personalPage({hash: '#i=', replies: {'/api/invite/view': refused('invite_invalid')}});
+  assert.equal(page.calls.find(c => c.path === '/api/invite/view').body.invite, '');
+  assert.ok(page.pending() && !page.paths().includes('/api/available-dates'));
+});
+
+test('a link that stops working while the page is open replaces the calendar', async () => {
+  for (const [path, code] of [['/api/available-dates', 'invite_expired'], ['/api/availability', 'invite_revoked'], ['/api/book', 'invite_used']]) {
+    // Without prepared slots the day view is asked for separately.
+    const replies = path === '/api/availability' ? {'/api/available-dates': {body: {dates: ['2030-10-08']}}} : {};
+    const page = await personalPage({replies: {...replies, [path]: refused(code)}});
+    if (path === '/api/book') {
+      page.get('slots').querySelector('.time-button').click();
+      page.get('slots').querySelector('.next-button').click();
+      await page.fire(page.get('booking-form'), 'submit');
+    }
+    assert.ok(page.pending() && !page.hidden('invite-public'), path);
+  }
+});
+
+test('a failure to reach the service offers a retry and does not blame the link', async () => {
+  const offline = await personalPage({replies: {'/api/invite/view': {body: view, offline: 1}}});
+  assert.match(offline.get('invite-message').textContent, /Could not open your link\. Check your connection/);
+  assert.ok(offline.pending() && !offline.hidden('invite-retry') && offline.hidden('invite-public'));
+  await offline.fire(offline.get('invite-retry'));
+  assert.ok(!offline.pending() && offline.hidden('invite-state'));
+  assert.ok(offline.paths().includes('/api/available-dates'));
+  for (const code of ['rate_limited', 'service_unavailable']) {
+    const page = await personalPage({replies: {'/api/invite/view': refused(code)}});
+    assert.ok(!page.hidden('invite-retry') && page.hidden('invite-public'), code);
+  }
 });

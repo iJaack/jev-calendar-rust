@@ -31,6 +31,7 @@ function bookingText(lang, key, values = {}) {
     inviteHeading: ['{name}, pick a time with Jaack', '{name}, scegli quando incontrare Jaack'],
     inviteMeta: ['{topic} · {minutes} min · Google Meet', '{topic} · {minutes} min · Google Meet'],
     inviteLoading: ['Opening your link…', 'Sto aprendo il tuo link…'],
+    inviteFailed: ['Could not open your link. Check your connection and try again.', 'Non sono riuscito ad aprire il tuo link. Controlla la connessione e riprova.'],
   };
   return strings[key][lang === 'it' ? 1 : 0].replace(/\{(\w+)\}/g, (_, name) => values[name] ?? '');
 }
@@ -229,7 +230,7 @@ async function request(path, options) {
   const response = await fetch(path, { ...options, headers: { ...(options?.headers || {}), 'X-Jev-Booking': '1' } });
   // A proxy or an outage can answer with something other than JSON.
   const data = await response.json().catch(() => null);
-  if (!response.ok || !data) throw Object.assign(new Error(bookingError(language, data?.code)), {invalidatePreview: Boolean(data?.invalidatePreview)});
+  if (!response.ok || !data) throw Object.assign(new Error(bookingError(language, data?.code)), {code: data?.code, invalidatePreview: Boolean(data?.invalidatePreview)});
   return data;
 }
 
@@ -343,6 +344,7 @@ async function loadMonth(preferredDate = null) {
     if (result.partial && requestId === state.monthRequest) setStatus($('availability-status'), t('partial'));
   } catch (error) {
     if (requestId !== state.monthRequest) return;
+    if (error.code?.startsWith('invite_')) return showBadLink(error.message);
     setStatus($('availability-status'), error instanceof TypeError ? t('unavailable') : `${t('unavailable')}: ${error.message}`, true);
     $('retry-dates').classList.remove('hidden');
     setTimesDateMessage('unavailable');
@@ -406,6 +408,7 @@ async function selectDate(date, preserveChoice = false) {
     expireAvailability(key, entry, requestId);
   } catch (error) {
     if (requestId !== state.availabilityRequest) return;
+    if (error.code?.startsWith('invite_')) return showBadLink(error.message);
     if (error.invalidatePreview) {
       clearAvailabilityTimers();
       state.availabilityCache.clear();
@@ -563,17 +566,28 @@ $('booking-form').addEventListener('submit', async (event) => {
     if (result.booking.managementUrl) { $('manage-booking').href = result.booking.managementUrl; $('manage-booking').classList.remove('hidden'); }
     if (result.booking.meetLink) { $('meet-link').href = result.booking.meetLink; $('meet-link').classList.remove('hidden'); }
   } catch (error) {
+    if (error.code?.startsWith('invite_')) return showBadLink(error.message);
     setStatus($('booking-status'), error instanceof TypeError ? t('unavailable') : error.message, true);
   } finally {
     state.submitting = false;
-    button.disabled = false; button.textContent = selectedTime(state.choice.start).actionLabel;
+    button.disabled = false;
+    if (state.choice) button.textContent = selectedTime(state.choice.start).actionLabel;
   }
 });
 
-function showInviteState(message) {
+function showInviteState(message, action = '') {
   document.documentElement.classList.add('invite-pending');
   $('invite-state').classList.remove('hidden');
   $('invite-message').textContent = message;
+  for (const id of ['invite-retry', 'invite-public']) $(id).classList.toggle('hidden', id !== action);
+}
+
+// A link that cannot book says why and offers the public page as a separate visit.
+function showBadLink(message) {
+  clearAvailabilityTimers();
+  ++state.monthRequest; ++state.availabilityRequest;
+  state.choice = null;
+  showInviteState(message, 'invite-public');
 }
 
 function showPersonalPage(invite) {
@@ -590,14 +604,22 @@ function showPersonalPage(invite) {
 
 async function loadInvite() {
   showInviteState(t('inviteLoading'));
-  const invite = await request('/api/invite/view', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ invite: state.invite }),
-  });
+  let invite;
+  try {
+    invite = await request('/api/invite/view', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ invite: state.invite }),
+    });
+  } catch (error) {
+    if (error.code?.startsWith('invite_')) return showBadLink(error.message);
+    // Offline, rate limited or an outage says nothing about the link.
+    return showInviteState(error instanceof TypeError ? t('inviteFailed') : error.message, 'invite-retry');
+  }
   showPersonalPage(invite);
   await loadMonth();
 }
 
+$('invite-retry')?.addEventListener('click', loadInvite);
 // The link decides the whole page, so a changed or removed link starts over.
 globalThis.addEventListener?.('hashchange', () => { if (inviteFromHash() !== state.invite) location.reload(); });
 // The skip link would otherwise replace the fragment that carries the personal link.

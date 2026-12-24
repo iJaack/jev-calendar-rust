@@ -70,3 +70,5 @@
 .invite-state.hidden { display: none; }
 .invite-state p { margin: 0; max-width: 36rem; color: var(--jk-ink); font-size: var(--jk-fs-lede); line-height: 1.45; }
 #book-title, #book-lede { overflow-wrap: anywhere; }
+.invite-state a { display: inline-flex; align-items: center; min-height: 44px; }
+.invite-state a.hidden { display: none; }

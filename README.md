@@ -103,6 +103,8 @@ After deployment authorization, the release sequence is: build and validate, tak
 
 The dashboard makes a link for one named guest: topic, length (30, 45 or 60 minutes), booking type when types are configured, and whether it can go past the load limits. It expires after 14 days, can be revoked, and works for one booking. The token travels in the URL fragment, is signed with its own HMAC domain and is never stored; the dashboard derives it again. The owner API (`/api/invites`) exists only on the private listener.
 
+The guest opens `/#i=<token>` and sees their name, the topic and a fixed length. Times, length, booking type and load-limit skipping are decided by the server from the stored link; holidays, conflicts, buffers, notice and travel days still block. A cancelled or failed booking frees the link until it expires, and rescheduling keeps the original permission. A link that cannot book says why and offers the public page as a separate visit. Earlier releases ignore the new table and column, so rollback needs no migration; on an earlier release links show the public page and public rules.
+
 ## Build and validate
 
 Rust 1.93.1 is pinned. Cargo.lock records the exact resolved dependencies. Keep compilation to two jobs on the shared Mac. Python 3.12 or later restores the captured Node test oracle on a fresh checkout and rejects modified reference files. Build outputs, release packages, credentials, SQLite databases and private backups are excluded from Git; retained raw evidence stays local.
