@@ -287,6 +287,53 @@ test('length, type and default title come from the link, not the request', async
   assert.deepEqual([...f.state.eventDestinations.values()].map(d => d.calendar), ['team-work@group.example.test']);
 });
 
+test('a link whose booking type was removed fails closed and can still be revoked', async t => {
+  for (const remaining of [[types[0]], null]) {
+    const f = await fixture(t, {bookingTypes: types, bookingAccounts: true});
+    const link = await createLink(f, {bookingType: 'team1'});
+    const body = {...(await offer(f, link))(0), idempotencyKey: 'synthetic-removed-type'};
+    f.store.putSetting('bookingTypes', remaining);
+    for (const [path, extra] of [['/api/invite/view', {}], ['/api/availability', {}], ['/api/available-dates', {month: '2030-10'}], ['/api/book', body]]) {
+      const reply = await json(f, path, {...rome, date: '2030-10-08', invite: link.token, ...extra});
+      assert.deepEqual([reply.status, reply.code], [400, 'invite_unavailable'], path);
+    }
+    assert.equal(f.state.creationCount, 0);
+    assert.deepEqual(rows(f), []);
+    assert.equal((await listed(f))[0].state, 'unavailable');
+    assert.equal((await call(f, 'DELETE', {id: link.id})).status, 200);
+    assert.equal((await listed(f))[0].state, 'revoked');
+  }
+});
+
+for (const [name, remaining] of [['one type', [types[0]]], ['every type', null], ['a changed destination', [types[0], {...types[1], accountId: 'owner@example.test', calendarId: 'personal-work@group.example.test'}]]]) {
+  for (const invited of [true, false]) test(`${invited ? 'an invited' : 'a public'} retry keeps its stored destination after removing ${name}`, async t => {
+    const f = await fixture(t, {bookingTypes: types, bookingAccounts: true});
+    // One link per booking, so the confirmed and the pending attempt each get their own.
+    const request = async (date, idempotencyKey) => {
+      const invite = invited ? (await createLink(f, {bookingType: 'team1'})).token : undefined;
+      const day = await json(f, '/api/availability', {...rome, date, invite, durationMinutes: 45});
+      return {...rome, ...day.candidates[0], ...guest, date, idempotencyKey, durationMinutes: 45, ...(invited ? {invite} : {bookingType: 'team1'})};
+    };
+    const confirmed = await request('2030-10-08', 'synthetic-kept-confirmed');
+    assert.equal((await json(f, '/api/book', confirmed)).status, 201);
+    const pending = await request('2030-10-09', 'synthetic-kept-pending');
+    f.state.loseCreate = true;
+    assert.equal((await json(f, '/api/book', pending)).status, 503);
+    const events = f.state.creationCount;
+    f.store.putSetting('bookingTypes', remaining);
+    for (const body of [confirmed, pending]) {
+      // Invited requests never choose a type; a public one must not change it.
+      if (!invited) assert.match((await json(f, '/api/book', {...body, bookingType: 'personal'})).code, /^(request_reused|unknown_type)$/);
+      assert.equal((await json(f, '/api/book', {...body, guestEmail: 'other@example.test'})).code, 'request_reused');
+      const replay = await json(f, '/api/book', body);
+      assert.equal(replay.status, 200, JSON.stringify(replay));
+    }
+    assert.equal(f.state.creationCount, events);
+    assert.deepEqual(f.store.db.prepare('SELECT status, booking_type, google_account_id, calendar_id FROM bookings').all().map(r => Object.values(r)),
+      Array(2).fill(['confirmed', 'team1', 'team@team.example.test', 'team-work@group.example.test']));
+  });
+}
+
 async function offer(f, link, date = '2030-10-08') {
   const day = await json(f, '/api/availability', {...rome, date, invite: link.token});
   assert.equal(day.status, 200, JSON.stringify(day));

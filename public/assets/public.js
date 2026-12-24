@@ -55,6 +55,7 @@ function bookingError(lang, code) {
     invite_invalid: ['This personal link is not valid. Ask Jaack for a new one.', 'Questo link personale non è valido. Chiedine uno nuovo a Jaack.'],
     invite_expired: ['This personal link has expired. Ask Jaack for a new one.', 'Questo link personale è scaduto. Chiedine uno nuovo a Jaack.'],
     invite_revoked: ['This personal link is no longer active. Ask Jaack for a new one.', 'Questo link personale non è più attivo. Chiedine uno nuovo a Jaack.'],
+    invite_unavailable: ['This personal link is no longer available. Ask Jaack for a new one.', 'Questo link personale non è più disponibile. Chiedine uno nuovo a Jaack.'],
     invite_used: ['This personal link has already been used. The calendar invitation has the links to change that meeting.', "Questo link personale è già stato usato. L'invito in calendario ha i link per modificare quell'incontro."],
     rate_limited: ['Too many requests. Please try again later.', 'Troppe richieste. Riprova più tardi.'],
     service_unavailable: ['Booking is temporarily unavailable. Please try again.', 'Le prenotazioni non sono disponibili al momento. Riprova.'],

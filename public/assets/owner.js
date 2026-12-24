@@ -313,7 +313,7 @@ function renderInviteTypes(types) {
     label.append(radio, caption); group.append(label);
   }
 }
-const inviteStates = { active: 'Active', used: 'Used', expired: 'Expired', revoked: 'Revoked' };
+const inviteStates = { active: 'Active', used: 'Used', expired: 'Expired', revoked: 'Revoked', unavailable: 'Unavailable: booking type removed' };
 function renderInvites(invites) {
   const list = $('invite-list'); list.replaceChildren();
   for (const invite of invites) {
@@ -324,7 +324,8 @@ function renderInvites(invites) {
     const day = new Date(invite.expiresAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'long' });
     meta.textContent = [inviteStates[invite.state], `${invite.durationMinutes} min`, invite.bookingTypeLabel, invite.skipCaps ? 'past load limits' : '', invite.state === 'active' ? `until ${day}` : ''].filter(Boolean).join(' · ');
     details.append(name, meta); row.append(details);
-    if (invite.state === 'active') {
+    // Only an active link is worth sending; any link still held open can be revoked.
+    if (['active', 'unavailable'].includes(invite.state)) {
       const actions = document.createElement('div'); actions.className = 'account-actions';
       const show = document.createElement('button'); show.type = 'button'; show.className = 'account-button'; show.textContent = 'Copy link';
       show.setAttribute('aria-label', `Copy link for ${invite.guestName}`);
@@ -340,7 +341,8 @@ function renderInvites(invites) {
           await loadInvites();
         } catch (error) { inviteMessage(error.message, true); revoke.disabled = false; }
       });
-      actions.append(show, revoke); row.append(actions);
+      if (invite.state === 'active') actions.append(show);
+      actions.append(revoke); row.append(actions);
     }
     list.append(row);
   }

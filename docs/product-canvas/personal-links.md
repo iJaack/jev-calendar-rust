@@ -26,7 +26,7 @@ Baseline (27481f1): Rust 72, providers 65, http-compat 6, gateway 2, frontend 22
 | F3 | The server decides | Length, type and cap skipping come from the stored invite, never from the request. Skipping caps means load mode `normal`: conflicts, buffers, notice, hours, holidays, travel days and workload bands still apply. | Integration |
 | F4 | One booking per link | Claimed inside the reservation transaction. Same idempotency key replays safely. A cancelled or failed booking frees the link until it expires. Two concurrent bookings: exactly one wins. | Integration |
 | F5 | Rescheduling keeps the permission | An existing invited booking keeps cap skipping for slots and change, even after expiry or revocation | Integration |
-| F6 | Bad links are clear | Invalid, expired, revoked and used links show a translated message and a link to the public page; never a silent fallback | DOM, integration |
+| F6 | Bad links are clear | Invalid, expired, revoked, used and unavailable links show a translated message and a link to the public page; never a silent fallback. A link whose booking type was removed is unavailable at view, preview and booking, never uses another calendar, and stays revocable. Retries of pending or confirmed bookings keep their stored type, account and calendar | DOM, integration |
 | F7 | Compatible storage | Additive table and nullable column only. The previous binary still opens the database. | Store test |
 
 Token: opaque random id plus HMAC with its own domain string, in the URL fragment so it never reaches request logs. Tokens are not logged or stored; the owner list re-derives them.
