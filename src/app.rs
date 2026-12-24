@@ -1,5 +1,5 @@
 use crate::{
-    advisory, array, crypto, epoch, hash, iso,
+    advisory, array, crypto, epoch, guest, hash, iso,
     management::InvalidBookingType,
     now, number,
     providers::{self, Calendar, Providers},
@@ -61,8 +61,15 @@ pub struct App {
     pub(crate) demo_state: Mutex<Value>,
     limits: Mutex<HashMap<String, (i64, u32)>>,
 }
+fn error_body(message: &str) -> Value {
+    let mut body = json!({"error":message});
+    if let Some(code) = guest::code(message) {
+        body["code"] = json!(code);
+    }
+    body
+}
 fn error(status: u16, message: &str) -> Response<Body> {
-    response(status, json!({"error":message}))
+    response(status, error_body(message))
 }
 fn response(status: u16, v: Value) -> Response<Body> {
     Response::builder()
@@ -99,7 +106,7 @@ fn merge(a: &Value, b: &Value) -> Value {
     result
 }
 pub fn default_settings() -> Value {
-    json!({"hours":{"start":9,"end":18},"timezone":"Europe/Rome","timezoneSource":"settings","timezoneUpdatedAt":null,"durationMinutes":30,"baseLocation":"","baseLocationProvider":"","baseLocationProviderId":"","baseLocationCoordinates":null,"minimumTravelBufferMinutes":10,"minimumBookingNoticeMinutes":0,"loadMode":w::default_load_mode(),"offCalendarLoad":w::default_off_calendar_load()})
+    json!({"hours":{"start":9,"end":18},"timezone":"Europe/Rome","timezoneSource":"settings","timezoneUpdatedAt":null,"durationMinutes":30,"baseLocation":"","baseLocationProvider":"","baseLocationProviderId":"","baseLocationCoordinates":null,"minimumTravelBufferMinutes":10,"minimumBookingNoticeMinutes":0,"loadMode":w::default_load_mode(),"offCalendarLoad":w::default_off_calendar_load(),"observeHolidays":true,"closedDates":[]})
 }
 impl App {
     pub(crate) fn env(&self, k: &str) -> String {
@@ -204,6 +211,10 @@ impl App {
     }
     fn travel_timezones(&self) -> bool {
         !self.demo && travel::enabled(Some(&self.env("JEV_TRAVEL_TIMEZONES")))
+    }
+    /// JEV_HOLIDAYS=off restores availability without holidays or closed dates.
+    fn closed_day(&self, settings: &Value, day: &str) -> bool {
+        travel::enabled(Some(&self.env("JEV_HOLIDAYS"))) && s::closed_day(day, settings)
     }
     async fn calendar_data(
         &self,
@@ -532,7 +543,9 @@ impl App {
         let mut preliminary = vec![];
         for day in &days {
             let request = json!({"day":day,"busy":busy,"durationMinutes":duration,"bufferMinutes":settings["minimumTravelBufferMinutes"],"hours":settings["hours"],"zone":zone,"source":host["source"],"limit":96,"notBefore":cutoff});
-            let mut slots = if inferred && !(1..=5).contains(&s::weekday(day)?) {
+            let mut slots = if self.closed_day(&settings, day)
+                || inferred && !(1..=5).contains(&s::weekday(day)?)
+            {
                 vec![]
             } else if inferred {
                 array(&travel::slot_path(&request, &all_events, None)?["candidates"])
@@ -571,7 +584,15 @@ impl App {
                 .filter(|v| s::overlaps(&da, &db, v))
                 .cloned()
                 .collect();
-            let input = json!({"day":day,"zone":day_zone,"hours":settings["hours"],"busy":day_busy,"events":day_events,"rules":rules,"learning":learning,"weekBusy":context_busy,"weekEvents":context_events,"weekBookings":bookings,"loadMode":settings["loadMode"],"offCalendarLoad":settings["offCalendarLoad"],"candidates":preliminary[index]});
+            let monday = s::monday(day)?;
+            let mut closed_dates = vec![];
+            for n in 0..5 {
+                let d = s::shift(&monday, n)?;
+                if self.closed_day(&settings, &d) {
+                    closed_dates.push(d);
+                }
+            }
+            let input = json!({"closedDates":closed_dates,"day":day,"zone":day_zone,"hours":settings["hours"],"busy":day_busy,"events":day_events,"rules":rules,"learning":learning,"weekBusy":context_busy,"weekEvents":context_events,"weekBookings":bookings,"loadMode":settings["loadMode"],"offCalendarLoad":settings["offCalendarLoad"],"candidates":preliminary[index]});
             let load = w::day(&input)?;
             let arranged = w::arrange(&input)?;
             let ranked = w::rank(
@@ -1181,6 +1202,16 @@ impl App {
                 } else {
                     &current["offCalendarLoad"]
                 })?;
+            if let Some(observe) = input.get("observeHolidays") {
+                ensure!(
+                    observe.is_boolean(),
+                    "Observe holidays must be true or false"
+                );
+                settings["observeHolidays"] = observe.clone();
+            }
+            if let Some(dates) = input.get("closedDates") {
+                settings["closedDates"] = json!(s::closed_dates(dates)?);
+            }
             self.db.put("settings", &settings)?;
             return Ok(response(200, json!({"ok":true,"settings":settings})));
         }
@@ -1387,7 +1418,9 @@ async fn private_handler(State(app): State<Arc<App>>, request: Request<Body>) ->
         Ok(r) => r,
         Err(e) => {
             if path == "/api/availability" || path == "/api/available-dates" {
-                response(400, json!({"error":e.to_string(),"invalidatePreview":true}))
+                let mut body = error_body(&e.to_string());
+                body["invalidatePreview"] = json!(true);
+                response(400, body)
             } else {
                 error(400, &e.to_string())
             }
@@ -1486,7 +1519,7 @@ async fn public_handler(State(app): State<Arc<App>>, request: Request<Body>) -> 
             } else if path == "/api/book" {
                 ("booking", 5, 3_600_000)
             } else {
-                ("availability", 30, 900_000)
+                ("availability", 120, 900_000)
             };
             let retry = {
                 let mut limits = app
@@ -1552,10 +1585,17 @@ async fn public_handler(State(app): State<Arc<App>>, request: Request<Body>) -> 
         for (k, v) in &query {
             url.query_pairs_mut().append_pair(k, v);
         }
+        // The private service answers GET only. Ask it with GET for HEAD; the server
+        // sends this response's headers and length without its body.
+        let forwarded = if method == Method::HEAD {
+            Method::GET
+        } else {
+            method.clone()
+        };
         let mut req = app
             .providers
             .client
-            .request(method.clone(), url)
+            .request(forwarded, url)
             .timeout(Duration::from_secs(30));
         if method == Method::POST {
             req = req.header("Content-Type", "application/json").body(bytes)
@@ -1575,11 +1615,7 @@ async fn public_handler(State(app): State<Arc<App>>, request: Request<Body>) -> 
                             .is_some_and(|digest| digest.len() == 64 && digest.starts_with(version))
                     })
         });
-        let bytes = if method == Method::HEAD {
-            axum::body::Bytes::new()
-        } else {
-            upstream.bytes().await?
-        };
+        let bytes = upstream.bytes().await?;
         let mut r = Response::builder()
             .status(code)
             .header(

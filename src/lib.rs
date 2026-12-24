@@ -1,6 +1,7 @@
 pub mod advisory;
 pub mod app;
 pub mod crypto;
+mod guest;
 mod management;
 pub mod providers;
 pub mod scheduling;

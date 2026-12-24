@@ -9,7 +9,9 @@ const dir=new URL('../.http-compat/',import.meta.url);mkdirSync(dir,{recursive:t
 const files=['available-dates.test.js','booking-management-routes.test.js','google-account-routes.test.js','owner-bookings-http.test.js'];
 for(const file of files){
   let source=readFileSync(new URL(`../reference/test/${file}`,import.meta.url),'utf8');
-  source=source.replaceAll("from '../lib/","from '../reference/lib/").replaceAll("spawn(process.execPath, ['server.js'],",`spawn(${JSON.stringify(binary)}, ['--private'],`).replaceAll("spawn(process.execPath, ['public-server.js'],",`spawn(${JSON.stringify(binary)}, ['--public'],`).replaceAll("cwd: new URL('..', import.meta.url)",`cwd: ${JSON.stringify(root+'/reference')}`);
+  source=source.replaceAll("from '../lib/","from '../reference/lib/").replaceAll("spawn(process.execPath, ['server.js'],",`spawn(${JSON.stringify(binary)}, ['--private'],`).replaceAll("spawn(process.execPath, ['public-server.js'],",`spawn(${JSON.stringify(binary)}, ['--public'],`).replaceAll("cwd: new URL('..', import.meta.url)",`cwd: ${JSON.stringify(root+'/reference')}`)
+    // Dynamic dates in the preserved tests may fall on a holiday; closures have their own tests.
+    .replaceAll('env: { PATH: process.env.PATH,',"env: { PATH: process.env.PATH, JEV_HOLIDAYS: 'off',");
   if(file==='available-dates.test.js'){
     // The frozen test assumes that an empty weekday is bookable regardless of its position in the week.
     const anchor="  const today = dateKeyInZone(Date.now(), 'Europe/Rome');";

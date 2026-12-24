@@ -12,7 +12,7 @@ import { GOOGLE_SCOPES } from '../reference/lib/google-accounts.js';
 const root=new URL('..',import.meta.url).pathname;
 const binary=new URL('../target/debug/jev-calendar',import.meta.url).pathname;
 async function port(){const s=createServer().listen(0,'127.0.0.1');await once(s,'listening');const p=s.address().port;await new Promise(r=>s.close(r));return p;}
-async function fixture(t,{travel=false,travelDates=['2030-10-07'],learningAgeMs=0,jevLow=false,calendarRefreshMs=60_000,previewMaxAgeMs=120_000,tripitEvents=null,travelFlag='',tripitName='Synthetic (TripIt)',bookingTypes,bookingFlag='',bookingAccounts=false,hours={start:9,end:18},loadMode={mode:'normal'}}={}){
+async function fixture(t,{travel=false,travelDates=['2030-10-07'],learningAgeMs=0,jevLow=false,calendarRefreshMs=60_000,previewMaxAgeMs=120_000,tripitEvents=null,travelFlag='',tripitName='Synthetic (TripIt)',bookingTypes,bookingFlag='',bookingAccounts=false,hours={start:9,end:18},loadMode={mode:'normal'},holidayFlag='off'}={}){
  const dir=mkdtempSync(join(tmpdir(),'jev-rust-provider-')),path=join(dir,'fixture.sqlite'),store=new SqliteStore({path,encryptionSecret:'synthetic-key'});
  const token={access_token:'owner-token',refresh_token:'synthetic-refresh',scope:GOOGLE_SCOPES,expires_at:Date.now()+3600_000};store.connectGoogle('owner@example.test',token);const session=store.newSession();
  if(bookingAccounts)store.connectGoogle('team@team.example.test',{...token,access_token:'synthetic-team-token'});
@@ -35,7 +35,7 @@ async function fixture(t,{travel=false,travelDates=['2030-10-07'],learningAgeMs=
   if(url.pathname==='/photon')return send(200,{features:[{properties:{osm_type:'N',osm_id:42,street:'Synthetic Street',housenumber:'1',city:'Rome',country:'Italy'},geometry:{coordinates:[12.5,41.9]}}]});
   return send(404,{});
  }).listen(0,'127.0.0.1');await once(provider,'listening');const providerOrigin=`http://127.0.0.1:${provider.address().port}`;const p=await port(),origin=`http://127.0.0.1:${p}`;
- const processOptions={cwd:root+'reference',env:{PATH:process.env.PATH,PORT:String(p),DATABASE_PATH:path,APP_ENCRYPTION_KEY:'synthetic-key',DEMO_MODE:'false',APP_BASE_URL:origin,GOOGLE_CLIENT_ID:'synthetic-client',GOOGLE_CLIENT_SECRET:'synthetic-secret',GOOGLE_ROUTES_API_KEY:'synthetic-routes',TYPESAFE_API_KEY:'synthetic-jev',JEV_TEST_MODE:'true',JEV_TRAVEL_TIMEZONES:travelFlag,JEV_BOOKING_TYPES:bookingFlag,...(bookingAccounts?{PUBLIC_HOST:'book.example.test'}:{}),JEV_TEST_CALENDAR_REFRESH_MS:String(calendarRefreshMs),JEV_TEST_PREVIEW_MAX_AGE_MS:String(previewMaxAgeMs),JEV_TEST_PROVIDER_ORIGIN:providerOrigin},stdio:['ignore','pipe','pipe']};let child=spawn(binary,['--private'],processOptions);let logs='';child.stderr.on('data',d=>logs+=d);await Promise.race([once(child.stdout,'data'),once(child,'exit').then(()=>{throw Error('Failed startup: '+logs)})]);
+ const processOptions={cwd:root+'reference',env:{PATH:process.env.PATH,PORT:String(p),DATABASE_PATH:path,APP_ENCRYPTION_KEY:'synthetic-key',DEMO_MODE:'false',APP_BASE_URL:origin,GOOGLE_CLIENT_ID:'synthetic-client',GOOGLE_CLIENT_SECRET:'synthetic-secret',GOOGLE_ROUTES_API_KEY:'synthetic-routes',TYPESAFE_API_KEY:'synthetic-jev',JEV_TEST_MODE:'true',JEV_TRAVEL_TIMEZONES:travelFlag,JEV_BOOKING_TYPES:bookingFlag,JEV_HOLIDAYS:holidayFlag,...(bookingAccounts?{PUBLIC_HOST:'book.example.test'}:{}),JEV_TEST_CALENDAR_REFRESH_MS:String(calendarRefreshMs),JEV_TEST_PREVIEW_MAX_AGE_MS:String(previewMaxAgeMs),JEV_TEST_PROVIDER_ORIGIN:providerOrigin},stdio:['ignore','pipe','pipe']};let child=spawn(binary,['--private'],processOptions);let logs='';child.stderr.on('data',d=>logs+=d);await Promise.race([once(child.stdout,'data'),once(child,'exit').then(()=>{throw Error('Failed startup: '+logs)})]);
  t.after(async()=>{if(child.exitCode===null){child.kill();await once(child,'exit');}provider.closeAllConnections();await new Promise(r=>provider.close(r));store.db.close();rmSync(dir,{recursive:true,force:true});});
  const api=(path,body,headers={})=>fetch(origin+path,{method:body===undefined?'GET':'POST',headers:{'Content-Type':'application/json',...headers},...(body!==undefined?{body:JSON.stringify(body)}:{}),redirect:'manual'});
  const owner={Cookie:`jev_session=${session}`,Origin:origin,'X-Jev-Owner':'1'};
@@ -521,4 +521,81 @@ test('booking types: a newly busy slot invalidates the preview and wakes its ref
   assert.ok(Date.now()<deadline,'booking conflict must wake the refresh worker');
   await new Promise(r=>setTimeout(r,20));
  }
+});
+
+// Holidays and owner closures. Fixed 2030 dates keep these independent of today.
+const rome={viewerTimeZone:'Europe/Rome',durationMinutes:30};
+const slotsOn=async(f,date,extra={})=>(await(await f.api('/api/availability',{...rome,date,...extra})).json()).candidates;
+const christmas={start:'2030-12-25T09:00:00.000Z',end:'2030-12-25T09:30:00.000Z'};
+const putSettings=(f,body)=>fetch(f.origin+'/api/settings',{method:'PUT',headers:{'Content-Type':'application/json',...f.owner},body:JSON.stringify({hours:{start:9,end:18},...body})});
+async function readyPreview(f,path,body){
+ const deadline=Date.now()+5000;
+ for(;;){
+  const r=await f.api(path,body),value=await r.json();
+  if(r.status===200)return value;
+  assert.match(value.error,/refresh/i);assert.ok(Date.now()<deadline,'preview refresh');
+  await new Promise(resolve=>setTimeout(resolve,20));
+ }
+}
+
+test('holidays: preview, booking, reschedule and change all refuse a closed host date',async t=>{
+ const f=await fixture(t,{holidayFlag:''});
+ assert.deepEqual(await slotsOn(f,'2030-12-25'),[]);
+ const open=await slotsOn(f,'2030-12-24');assert.ok(open.length);
+ const guest={...rome,guestName:'Synthetic Guest',guestEmail:'guest@example.test'};
+ let r=await f.api('/api/book',{...guest,...christmas,date:'2030-12-25',idempotencyKey:'synthetic-holiday-booking'});
+ assert.equal(r.status,400);assert.match((await r.json()).error,/no longer available/);assert.equal(f.state.creationCount,0);
+ r=await f.api('/api/book',{...guest,...open[0],date:'2030-12-24',idempotencyKey:'synthetic-open-day-booking'});
+ assert.equal(r.status,201,await r.clone().text());
+ const token=new URLSearchParams(new URL((await r.json()).booking.managementUrl).hash.slice(1)).get('token');
+ const offered=await(await f.api('/api/booking/slots',{token,date:'2030-12-25',viewerTimeZone:'Europe/Rome'})).json();
+ assert.deepEqual(offered.candidates,[]);
+ r=await f.api('/api/booking/change',{token,action:'reschedule',revision:0,date:'2030-12-25',viewerTimeZone:'Europe/Rome',...christmas});
+ assert.equal(r.status,400);assert.match((await r.json()).error,/no longer available/);assert.equal(f.state.updateCount,0);
+});
+
+test('holidays: owner closures apply to the next preview and month, and omitted fields are kept',async t=>{
+ const f=await fixture(t,{holidayFlag:''});
+ const day=new Date(Date.now()+14*86400_000);while([0,6].includes(day.getUTCDay()))day.setUTCDate(day.getUTCDate()+1);
+ const date=day.toISOString().slice(0,10),month={...rome,month:date.slice(0,7)};
+ let r=await putSettings(f,{observeHolidays:false,closedDates:[]});assert.equal(r.status,200);
+ assert.ok((await readyPreview(f,'/api/availability',{...rome,date})).candidates.length);
+ assert.ok((await readyPreview(f,'/api/available-dates',month)).dates.includes(date));
+ r=await putSettings(f,{closedDates:['2031-03-03',date,date]});assert.equal(r.status,200);
+ let saved=(await r.json()).settings;assert.deepEqual(saved.closedDates,[date,'2031-03-03']);assert.equal(saved.observeHolidays,false);
+ assert.deepEqual((await readyPreview(f,'/api/availability',{...rome,date})).candidates,[]);
+ assert.ok(!(await readyPreview(f,'/api/available-dates',month)).dates.includes(date));
+ saved=(await(await putSettings(f,{})).json()).settings;
+ assert.deepEqual(saved.closedDates,[date,'2031-03-03']);assert.equal(saved.observeHolidays,false);
+ for(const bad of [{closedDates:['2030-02-30']},{closedDates:'2030-01-02'},{closedDates:null},{observeHolidays:'yes'}]){
+  assert.equal((await putSettings(f,bad)).status,400,JSON.stringify(bad));
+ }
+ const current=await(await fetch(f.origin+'/api/settings',{headers:f.owner})).json();
+ assert.deepEqual(current.closedDates,[date,'2031-03-03']);
+});
+
+test('holidays: an inferred travel day is tested as the date in that host zone',async t=>{
+ const f=await fixture(t,{holidayFlag:'',tripitEvents:[tripitFlight('XX140 FCO to CUN','2030-12-20T08:00:00Z','2030-12-20T20:00:00Z')]});
+ // Tokyo's 25 December spans Cancun's working 24 (open) and 25 (closed).
+ const body=await(await f.api('/api/availability',{date:'2030-12-25',viewerTimeZone:'Asia/Tokyo',durationMinutes:30})).json();
+ assert.ok(body.candidates.length);
+ assert.equal(body.hostTimezone,'America/Cancun');
+ assert.ok(body.candidates.every(c=>Date.parse(c.end)<=Date.parse('2030-12-24T23:00:00Z')),JSON.stringify(body.candidates));
+});
+
+for(const holidayFlag of ['off','0','false'])test(`holidays: JEV_HOLIDAYS=${holidayFlag} restores holidays and closed dates`,async t=>{
+ const f=await fixture(t,{holidayFlag});
+ assert.equal((await putSettings(f,{closedDates:['2030-12-24']})).status,200);
+ assert.ok((await slotsOn(f,'2030-12-24')).length);assert.ok((await slotsOn(f,'2030-12-25')).length);
+});
+
+test('guest errors carry a stable code beside the unchanged text',async t=>{
+ const f=await fixture(t,{holidayFlag:''});
+ const failed=async(path,body)=>{const r=await f.api(path,body);assert.equal(r.status,400);return r.json();};
+ assert.deepEqual(await failed('/api/book',{...rome,...christmas,date:'2030-12-25',guestName:'Synthetic Guest',guestEmail:'guest@example.test',idempotencyKey:'synthetic-coded-booking'}),{error:'That slot is no longer available',code:'slot_unavailable'});
+ assert.deepEqual(await failed('/api/booking/view',{token:'synthetic-bad-token'}),{error:'This meeting link is invalid. Open the link from your calendar invitation.',code:'link_invalid'});
+ for(const path of ['/api/booking/slots','/api/booking/change'])assert.equal((await failed(path,{token:'synthetic-bad-token'})).code,'link_invalid',path);
+ f.state.missingCalendar=true;
+ const availability=await failed('/api/availability',{...rome,date:'2030-10-07'});
+ assert.equal(availability.code,'calendar_unavailable');assert.match(availability.error,/every Google calendar/);assert.equal(availability.invalidatePreview,true);
 });

@@ -6,7 +6,7 @@ The authoritative oracle is reference/, identified by evidence/baseline-manifest
 | --- | --- | --- |
 | /, /manage, /privacy, /assets/* | GET, HEAD | Public static files; canonical path containment |
 | /health, /api/config | GET, HEAD | Public bounded status, no account identities or credentials |
-| /api/availability, /api/available-dates | POST | Public JSON, host/origin/header checks and rate limiting |
+| /api/availability, /api/available-dates | POST | Public JSON, host/origin/header checks and rate limiting (120 availability, 5 booking and 60 management requests per client per 15 min, 1 h and 15 min) |
 | /api/book | POST | Public named guest/email, fresh availability, durable reservation and idempotency |
 | /api/booking/view, /api/booking/slots, /api/booking/change | POST | Signed guest capability, expiry, revision and provider reconciliation |
 | /owner | GET, HEAD | Private dashboard; public shortcut redirects to configured private origin |
@@ -35,3 +35,9 @@ Native requests retain Google Calendar, OAuth and Photon endpoints, pinned jev-1
 Test-only fixture routes require DEMO_MODE and JEV_TEST_MODE. They remain outside the public allowlist. Real-provider injection accepts loopback only and is rejected with production permission. X-Jev-Backend: rust is the release readback marker.
 
 Availability now intentionally differs from the captured Node oracle: travel routing is removed, Jev advice refreshes in the private background worker every six hours, and initial date selection uses the earliest eligible date. The month response adds optional firstDateAvailability and availabilityByDate fields with the same public fields as normal day responses. Browser previews expire sixty seconds after request start, are isolated by date/duration/viewer timezone, and are cleared on month reload. These preview results never bypass fresh booking conflict verification.
+
+Closed days: `/api/settings` also carries `observeHolidays` (boolean, default true) and `closedDates` (sorted unique `YYYY-MM-DD`, max 366). A PUT that omits either keeps its current value; invalid values return 400. Italian public holidays and closed dates have no candidates in availability, month, booking, reschedule slots or change, judged on the host's civil date. `JEV_HOLIDAYS=off/0/false` disables both.
+
+The public gateway answers HEAD with the matching GET status and headers and no body; it asks the private service with GET.
+
+Guest-facing errors (availability, book, booking view/slots/change, gateway 429 and 502) keep `error` unchanged and add a stable `code` for known causes. Clients must treat a missing or unknown code as a generic failure.

@@ -31,6 +31,28 @@ function bookingText(lang, key, values = {}) {
   };
   return strings[key][lang === 'it' ? 1 : 0].replace(/\{(\w+)\}/g, (_, name) => values[name] ?? '');
 }
+// The server sends a stable code beside its English text; only the code is shown.
+function bookingError(lang, code) {
+  const strings = {
+    generic: ['Something went wrong. Please try again.', 'Qualcosa è andato storto. Riprova.'],
+    calendar_refreshing: ['The calendar is refreshing. Please try again shortly.', 'Il calendario si sta aggiornando. Riprova tra poco.'],
+    calendar_unavailable: ['The calendar cannot be checked right now. Please try again later.', 'In questo momento non riesco a controllare il calendario. Riprova più tardi.'],
+    invalid_request: ['That request was not valid. Reload the page and try again.', 'La richiesta non è valida. Ricarica la pagina e riprova.'],
+    guest_details: ['Enter a valid name and email.', 'Inserisci un nome e un indirizzo email validi.'],
+    title_too_long: ['The meeting title must be 200 characters or fewer.', "Il titolo dell'incontro può avere al massimo 200 caratteri."],
+    title_single_line: ['The meeting title must be a single line.', "Il titolo dell'incontro deve stare su una riga."],
+    unknown_type: ['Reload the page and choose what the meeting is for again.', "Ricarica la pagina e scegli di nuovo di che si tratta."],
+    slot_unavailable: [bookingText('en', 'conflict'), bookingText('it', 'conflict')],
+    booking_cancelled: ['This booking was cancelled. Reload the page to start a new one.', 'Questa prenotazione è stata annullata. Ricarica la pagina per farne una nuova.'],
+    request_reused: ['Reload the page and book again.', 'Ricarica la pagina e prenota di nuovo.'],
+    account_changed: ['The calendar setup changed. Choose the time again.', "Il calendario è cambiato. Scegli di nuovo l'orario."],
+    contact_jaack: ['This needs a manual check. Please contact Jaack.', 'Serve un controllo manuale. Contatta Jaack.'],
+    creation_unconfirmed: ['The booking could not be confirmed. Try again: your request has been saved.', 'Non sono riuscito a confermare la prenotazione. Riprova: la tua richiesta è salvata.'],
+    rate_limited: ['Too many requests. Please try again later.', 'Troppe richieste. Riprova più tardi.'],
+    service_unavailable: ['Booking is temporarily unavailable. Please try again.', 'Le prenotazioni non sono disponibili al momento. Riprova.'],
+  };
+  return strings[Object.hasOwn(strings, code) ? code : 'generic'][lang === 'it' ? 1 : 0];
+}
 function bookingTime(iso, viewerZone, hostZone, lang, duration = 30) {
   const locale = lang === 'it' ? 'it-IT' : 'en-US';
   const format = (zone, options) => new Intl.DateTimeFormat(locale, { timeZone: zone, ...options }).format(new Date(iso));
@@ -191,8 +213,9 @@ function showTimesDate(date) {
 
 async function request(path, options) {
   const response = await fetch(path, { ...options, headers: { ...(options?.headers || {}), 'X-Jev-Booking': '1' } });
-  const data = await response.json();
-  if (!response.ok) throw Object.assign(new Error(data.error || 'Request failed'), {invalidatePreview: Boolean(data.invalidatePreview)});
+  // A proxy or an outage can answer with something other than JSON.
+  const data = await response.json().catch(() => null);
+  if (!response.ok || !data) throw Object.assign(new Error(bookingError(language, data?.code)), {invalidatePreview: Boolean(data?.invalidatePreview)});
   return data;
 }
 
@@ -525,8 +548,7 @@ $('booking-form').addEventListener('submit', async (event) => {
     if (result.booking.managementUrl) { $('manage-booking').href = result.booking.managementUrl; $('manage-booking').classList.remove('hidden'); }
     if (result.booking.meetLink) { $('meet-link').href = result.booking.meetLink; $('meet-link').classList.remove('hidden'); }
   } catch (error) {
-    const conflict = error.message.includes('busy') || error.message.includes('required_buffer');
-    setStatus($('booking-status'), conflict ? t('conflict') : error instanceof TypeError ? t('unavailable') : error.message, true);
+    setStatus($('booking-status'), error instanceof TypeError ? t('unavailable') : error.message, true);
   } finally {
     state.submitting = false;
     button.disabled = false; button.textContent = selectedTime(state.choice.start).actionLabel;

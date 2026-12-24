@@ -617,6 +617,7 @@ pub fn week_plan(v: &Value) -> Result<Vec<Value>> {
     let monday = s::monday(&text(v, "day"))?;
     let zone = text(v, "zone");
     let bookings = week_bookings_count(v, &monday, &zone)?;
+    let closed_dates = array(&v["closedDates"]);
     let mut days = vec![];
     for n in 0..5 {
         let d = s::shift(&monday, n)?;
@@ -624,9 +625,13 @@ pub fn week_plan(v: &Value) -> Result<Vec<Value>> {
         let (mode, caps) = active_caps(&v["loadMode"], &d)?;
         days.push((d, report, mode, caps));
     }
+    let closed: Vec<bool> = days
+        .iter()
+        .map(|(d, ..)| closed_dates.iter().any(|c| c == d.as_str()))
+        .collect();
     let mut offered = vec![0i64; days.len()];
     for (i, (_, report, _, caps)) in days.iter().enumerate() {
-        if caps.is_none() {
+        if caps.is_none() && !closed[i] {
             offered[i] = report["bandSlots"].as_i64().unwrap_or(0);
         }
     }
@@ -637,7 +642,8 @@ pub fn week_plan(v: &Value) -> Result<Vec<Value>> {
         sa.cmp(&sb).then_with(|| days[a].0.cmp(&days[b].0))
     });
     let mut already = 0i64;
-    for i in order {
+    // A closed day takes nothing from the weekly cap, however light it looks.
+    for i in order.into_iter().filter(|&i| !closed[i]) {
         if let Some((max_day, max_week)) = days[i].3 {
             let band = days[i].1["bandSlots"].as_i64().unwrap_or(0);
             let remaining = (max_week - bookings - already).max(0);
@@ -1464,6 +1470,22 @@ mod tests {
             vec![0, 0, 1, 1, 1],
             "lightest days first, got {offered:?}"
         );
+    }
+
+    #[test]
+    fn closed_days_offer_nothing_and_leave_the_week_cap_to_open_days() {
+        let mut v = base(MON, "ultraHeavy");
+        let slots = |v: &Value| {
+            week_plan(v)
+                .unwrap()
+                .iter()
+                .map(|r| r["offeredSlots"].as_i64().unwrap())
+                .collect::<Vec<_>>()
+        };
+        v["closedDates"] = json!([MON, TUE]);
+        assert_eq!(slots(&v), vec![0, 0, 1, 1, 1]);
+        v["loadMode"] = json!({"mode":"normal"});
+        assert_eq!(slots(&v), vec![0, 0, 4, 4, 4]);
     }
 
     #[test]
