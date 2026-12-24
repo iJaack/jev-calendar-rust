@@ -103,6 +103,8 @@ After deployment authorization, the release sequence is: build and validate, tak
 
 The booking form on the public and personal pages asks "What should we decide?" (required, one line, at most 240 characters, English or Italian). The answer is stored with the booking on the owner's Mac. It is never copied into the Google event or invitation, because guests choose the attendee address and free text there could be used to send unwanted mail, and no public response returns it. Earlier releases ignore the added column, so rollback needs no migration. Past notes and open tasks are added by the morning routine, outside this repository.
 
+The private dashboard lists up to 100 upcoming meetings (time, guest, topic and answer) from the owner-only `GET /api/meetings`. It reads the stored booking, so a time changed directly in Google Calendar shows there only after the booking is next opened.
+
 ## Personal links
 
 The dashboard makes a link for one named guest: topic, length (30, 45 or 60 minutes), booking type when types are configured, and whether it can go past the load limits. It expires after 14 days, can be revoked, and works for one booking. The token travels in the URL fragment, is signed with its own HMAC domain and is never stored; the dashboard derives it again. The owner API (`/api/invites`) exists only on the private listener.

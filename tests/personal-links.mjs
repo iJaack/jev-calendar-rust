@@ -104,7 +104,7 @@ test('the owner link API is not part of the public gateway', async t => {
     const req = request({hostname: '127.0.0.1', port: gatewayPort, path, method, headers: {Host: 'book.example.test', 'Content-Type': 'application/json', 'X-Jev-Booking': '1', 'X-Jev-Owner': '1', ...headers}}, res => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
     req.on('error', reject); req.end();
   });
-  for (const path of ['/api/invites', '/api/invites/', '/api/invites?id=x']) for (const method of ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'])
+  for (const path of ['/api/invites', '/api/invites/', '/api/invites?id=x', '/api/meetings', '/api/meetings/']) for (const method of ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'])
     assert.equal(await send(path, method), 404, `${method} ${path}`);
   assert.deepEqual(calls, []);
 });

@@ -18,6 +18,7 @@ The authoritative oracle is reference/, identified by evidence/baseline-manifest
 | /api/timezone | PUT | Private owner session, valid IANA zone |
 | /api/address-search | POST | Private owner session, bounded Photon search and signed canonical selections |
 | /api/workload | GET, PUT | Private owner session, editable normalized rules |
+| /api/meetings | GET | Private owner session; upcoming start, end, status, guestName, topic and brief. Never in the public allowlist |
 | /api/invites | GET, POST, DELETE | Private owner session; mutations also require same-origin owner intent. Never in the public allowlist |
 | /api/workload/refresh | POST | Private owner session, aggregate learning and advice |
 | /api/integrations/jaack-os/bookings | GET | Separate private read bearer, pagination and opaque identities |

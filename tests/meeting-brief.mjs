@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {testDocument} from './booking-types-dom.mjs';
 import {fixture} from './provider-fixture.mjs';
 
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+const digest = path => createHash('sha256').update(readFileSync(new URL('../' + path, import.meta.url))).digest('hex').slice(0, 16);
 const rome = {viewerTimeZone: 'Europe/Rome', durationMinutes: 30};
 const guest = {guestName: 'Maya', guestEmail: 'maya@example.test'};
 const answer = 'Whether to fund the second pilot';
@@ -94,4 +97,56 @@ test('an invited booking stored before the question replays without one', async 
   f.store.db.prepare('UPDATE bookings SET brief=NULL').run();
   const replay = await json(f, '/api/book', request);
   assert.equal(replay.status, 200, JSON.stringify(replay));
+});
+
+const upcoming = async (f, headers = f.owner) => fetch(f.origin + '/api/meetings', {headers, redirect: 'manual'});
+
+test('only the signed-in owner lists upcoming meetings with their answers', async t => {
+  const f = await fixture(t);
+  assert.equal((await upcoming(f, {})).status, 401);
+  assert.deepEqual(await (await upcoming(f)).json(), {meetings: []});
+  const invite = await createLink(f);
+  const later = {...(await offer(f, {date: '2030-10-09', key: 'synthetic-later'})), meetingTitle: 'Roadmap'};
+  const first = {...(await offer(f, {invite, date: '2030-10-08', key: 'synthetic-first'})), brief: answer};
+  assert.equal((await json(f, '/api/book', later)).status, 201);
+  assert.equal((await json(f, '/api/book', first)).status, 201);
+  const insert = f.store.db.prepare('INSERT INTO bookings (idempotency_key,source_id,start,end,buffer_minutes,guest_name,meeting_title,status,created_at,brief) VALUES (?,?,?,?,10,?,?,?,?,?)');
+  insert.run('past', 'past', '2020-01-01T09:00:00Z', '2020-01-01T09:30:00Z', 'Past', 'Past', 'confirmed', '2020-01-01T00:00:00Z', 'Old answer');
+  insert.run('gone', 'gone', '2030-11-01T09:00:00Z', '2030-11-01T09:30:00Z', 'Gone', 'Gone', 'cancelled', '2030-01-01T00:00:00Z', 'Dropped');
+  insert.run('failed', 'failed', '2030-11-02T09:00:00Z', '2030-11-02T09:30:00Z', 'Failed', 'Failed', 'failed', '2030-01-01T00:00:00Z', 'Dropped');
+  const response = await upcoming(f);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.deepEqual((await response.json()).meetings, [
+    {start: first.start, end: first.end, status: 'confirmed', guestName: 'Maya', topic: 'The grant budget', brief: answer},
+    {start: later.start, end: later.end, status: 'confirmed', guestName: 'Maya', topic: 'Roadmap', brief: null},
+  ]);
+});
+
+async function dashboard(reply) {
+  const html = read('public/owner.html');
+  for (const asset of ['owner.js', 'owner-app.css']) assert.ok(html.includes(`/assets/${asset}?v=${digest('public/assets/' + asset)}`), asset);
+  const document = testDocument(html);
+  const context = vm.createContext({document, window: {addEventListener() {}, location: {search: ''}}, location: {search: ''}, history: {replaceState() {}}, navigator: {language: 'en-US'},
+    Intl, Date, URL, URLSearchParams, Map, Set, console, setTimeout: () => 1, clearTimeout() {}, setInterval() {},
+    fetch: async path => path === '/api/meetings' ? reply : {ok: true, json: async () => path === '/api/settings' ? {hours: {start: 9, end: 18}} : {}},
+  });
+  vm.runInContext(`(async () => {${read('public/assets/owner.js')}\n})().catch(e => console.log(e))`, context);
+  for (let i = 0; i < 8; i += 1) await new Promise(resolve => setImmediate(resolve));
+  return id => document.getElementById(id);
+}
+
+test('dashboard lists each meeting with its time, guest, topic and answer as text', async () => {
+  const meeting = {start: '2030-10-08T07:00:00.000Z', end: '2030-10-08T07:30:00.000Z', status: 'confirmed', guestName: '<b>Maya</b>', topic: '<i>Budget</i>', brief: '<img src=x> fund it?'};
+  const get = await dashboard({ok: true, json: async () => ({meetings: [meeting, {...meeting, status: 'pending', topic: null, brief: null}]})});
+  const [first, second] = get('meeting-list').children;
+  assert.match(first.textContent, /<i>Budget<\/i>.*October.*\d{2}:00 · <b>Maya<\/b>To decide: <img src=x> fund it\?/);
+  assert.match(second.textContent, /Booked meeting.*awaiting confirmation.*No answer given\./);
+  assert.equal(get('meeting-list').querySelectorAll('img, b, i').length, 0);
+});
+
+test('dashboard says when nothing is coming up or the list cannot load', async () => {
+  const empty = await dashboard({ok: true, json: async () => ({meetings: []})});
+  assert.equal(empty('meeting-status').textContent, 'No upcoming meetings.');
+  const failed = await dashboard({ok: false, json: async () => ({error: 'Owner sign-in required'})});
+  assert.equal(failed('meeting-status').textContent, 'Owner sign-in required');
 });

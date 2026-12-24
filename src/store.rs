@@ -297,6 +297,13 @@ CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY,guest_name TEXT NOT NULL
             json!({"bookings":values,"hasMore":r.len()>limit as usize,"limit":limit,"offset":offset}),
         )
     }
+    /// Meetings that have not ended, soonest first, as the signed-in owner sees them.
+    pub fn upcoming(&self) -> Result<Vec<Value>> {
+        self.query(
+            "SELECT start,end,status,guest_name AS guestName,meeting_title AS topic,brief FROM bookings WHERE status IN ('pending','confirmed') AND julianday(end)>julianday(?) ORDER BY julianday(start),idempotency_key LIMIT 100",
+            &[&iso(now())],
+        )
+    }
     pub fn insert_invite(&self, v: &Value) -> Result<()> {
         self.with(|c| {
             c.execute(

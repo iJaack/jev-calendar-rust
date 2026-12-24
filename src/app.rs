@@ -1100,6 +1100,7 @@ impl App {
         }
         if [
             "/api/invites",
+            "/api/meetings",
             "/api/settings",
             "/api/workload",
             "/api/workload/refresh",
@@ -1132,6 +1133,9 @@ impl App {
                     error(404, "Personal link not found.")
                 });
             }
+        }
+        if method == Method::GET && path == "/api/meetings" {
+            return Ok(response(200, json!({"meetings":self.db.upcoming()?})));
         }
         if method == Method::GET && path == "/api/settings" {
             return Ok(response(200, self.settings()?));

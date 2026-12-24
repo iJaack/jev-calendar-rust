@@ -229,4 +229,5 @@ p { text-wrap:pretty; }
 .invite-list:empty { display:none; }
 .invite-list li { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px; padding:14px 0; border-top:1px solid var(--line); }
 .invite-list li>div:first-child { flex:1 1 240px; min-width:0; overflow-wrap:anywhere; }
+.meeting-brief { display:block; margin-top:6px; }
 .invite-list strong { display:block; font-weight:600; }

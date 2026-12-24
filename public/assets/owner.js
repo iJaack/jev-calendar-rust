@@ -280,6 +280,34 @@ $('workload-form').addEventListener('submit', async (event) => {
 void loadWorkload();
 
 
+function meetingMessage(text, error = false) {
+  $('meeting-status').textContent = text;
+  $('meeting-status').className = `status${error ? ' error' : ''}`;
+}
+function renderMeetings(meetings) {
+  const list = $('meeting-list'); list.replaceChildren();
+  for (const meeting of meetings) {
+    const row = document.createElement('li');
+    const details = document.createElement('div');
+    const topic = document.createElement('strong'); topic.textContent = meeting.topic || 'Booked meeting';
+    const meta = document.createElement('span'); meta.className = 'note';
+    const time = new Date(meeting.start).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
+    meta.textContent = [time, meeting.guestName, meeting.status === 'pending' ? 'awaiting confirmation' : ''].filter(Boolean).join(' · ');
+    const brief = document.createElement('span'); brief.className = 'meeting-brief';
+    brief.textContent = meeting.brief ? `To decide: ${meeting.brief}` : 'No answer given.';
+    details.append(topic, meta, brief); row.append(details); list.append(row);
+  }
+}
+async function loadMeetings() {
+  try {
+    const { meetings = [] } = await request('/api/meetings');
+    renderMeetings(meetings);
+    if (!meetings.length) meetingMessage('No upcoming meetings.');
+  } catch (error) { meetingMessage(error.message, true); }
+}
+void loadMeetings();
+
+
 function inviteMessage(text, error = false) {
   $('invite-status').textContent = text;
   $('invite-status').className = `status${error ? ' error' : ''}`;
