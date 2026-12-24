@@ -404,21 +404,28 @@ test('a pending booking replays after the link is revoked without a second event
   const body = {...(await offer(f, link))(0), idempotencyKey: 'synthetic-replay-pending'};
   f.state.loseCreate = true;
   assert.equal((await json(f, '/api/book', body)).status, 503);
-  for (const [path, extra] of [['/api/invite/view', {}], ['/api/availability', {date: '2030-10-09'}], ['/api/available-dates', {month: '2030-10'}]])
-    assert.equal((await json(f, path, {...rome, ...extra, invite: link.token})).code, 'invite_pending', path);
-  assert.equal((await json(f, '/api/book', {...body, idempotencyKey: 'synthetic-second-attempt'})).code, 'invite_pending');
+  const newKey = {...body, idempotencyKey: 'synthetic-second-attempt'};
+  const refusals = [['/api/invite/view', {invite: link.token}], ['/api/availability', {...rome, date: '2030-10-09', invite: link.token}], ['/api/available-dates', {...rome, month: '2030-10', invite: link.token}], ['/api/book', newKey]];
+  const refused = async (code, when) => {
+    for (const [path, request] of refusals) assert.equal((await json(f, path, request)).code, code, `${path} ${when}`);
+  };
+  await refused('invite_pending', 'while active');
   const owner = async () => { const [row] = await listed(f); return [row.state, row.bookingPending]; };
   assert.deepEqual(await owner(), ['pending', true]);
   f.store.db.prepare('UPDATE invites SET expires_at=?').run(new Date(Date.now() - 1000).toISOString());
   assert.deepEqual(await owner(), ['pending', true], 'Expiry does not hide an unconfirmed booking');
+  await refused('invite_pending', 'after expiry');
   await call(f, 'DELETE', {id: link.id});
   assert.deepEqual(await owner(), ['revoked', true]);
-  assert.equal((await json(f, '/api/invite/view', {invite: link.token})).code, 'invite_revoked');
+  await refused('invite_pending', 'after revocation: an unconfirmed booking never invites a second one');
+  assert.deepEqual(rows(f), [['pending', link.id]], 'No new reservation');
   const replay = await json(f, '/api/book', body);
   assert.equal(replay.status, 200, JSON.stringify(replay));
   assert.equal(f.state.creationCount, 1);
   assert.deepEqual(rows(f), [['confirmed', link.id]]);
   assert.deepEqual((await listed(f)).map(i => [i.state, i.bookingPending]), [['revoked', false]]);
+  await refused('invite_revoked', 'once settled');
+  assert.equal(f.state.creationCount, 1);
 });
 
 test('a cancelled booking frees the link until it expires', async t => {

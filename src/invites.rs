@@ -36,9 +36,15 @@ fn state(row: &Value) -> &'static str {
     }
 }
 
-/// Refuses any link that cannot take a new booking.
+/// Refuses any link that cannot take a new booking. An unconfirmed booking is
+/// reported first, so a revoked or expired link never invites a second one.
 pub(crate) fn usable(row: &Value) -> Result<()> {
-    match state(row) {
+    let refusal = if row["bookingStatus"] == "pending" {
+        "pending"
+    } else {
+        state(row)
+    };
+    match refusal {
         "active" => Ok(()),
         "used" => Err(anyhow!("This personal link has already been used.")),
         "pending" => Err(anyhow!(
