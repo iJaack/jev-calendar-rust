@@ -57,7 +57,7 @@ export default async (page, { captureScreenshots = true, round5Only = false, pat
     else if (url.pathname === '/api/book') {
       bookRequests++;
       if (bookMode === 'pending') await new Promise(resolve => { releaseBooking = resolve; });
-      if (bookMode === 'conflict') return route.fulfill({ status: 409, json: { error: 'busy' } });
+      if (bookMode === 'conflict') return route.fulfill({ status: 409, json: { error: 'busy', code: 'slot_unavailable' } });
       data = { booking: { meetingTitle: body.meetingTitle || 'Synthetic meeting', meetLink: 'https://meet.example.com/synthetic', managementUrl: '/manage#synthetic' } };
     } else throw new Error('Unexpected synthetic API request');
     await route.fulfill({ json: data });
@@ -411,7 +411,7 @@ export default async (page, { captureScreenshots = true, round5Only = false, pat
   // Distinct empty/error states and retry, also without live backend data.
   for (const kind of ['emptyMonth', 'emptyDay']) {
     scenario = kind; await page.goto(`${origin}/?lang=it`);
-    await page.waitForFunction(() => !document.querySelector('#times-date').textContent.includes('controllando'));
+    await page.waitForFunction(() => !document.querySelector('#times-date-message:not([hidden])')?.textContent.includes('controllando'));
     const message = page.locator(kind === 'emptyMonth' ? '#times-date-message' : '.times-empty');
     await message.waitFor();
     check((await message.innerText()).includes(kind === 'emptyMonth' ? 'Scegli una data' : 'Nessun orario'), `${kind}: translated empty state`);
