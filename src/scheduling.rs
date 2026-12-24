@@ -1,6 +1,6 @@
 use crate::{array, epoch, iso, number, text};
-use anyhow::{Result, anyhow};
-use chrono::{Datelike, Duration, TimeZone, Timelike, Utc};
+use anyhow::{Result, anyhow, ensure};
+use chrono::{Datelike, Duration, NaiveDate, TimeZone, Timelike, Utc};
 use chrono_tz::Tz;
 use serde_json::{Value, json};
 
@@ -31,6 +31,63 @@ pub fn weekday(day: &str) -> Result<u32> {
 }
 pub fn monday(day: &str) -> Result<String> {
     shift(day, -i64::from((weekday(day)? + 6) % 7))
+}
+// Anonymous Gregorian computus.
+fn easter(year: i32) -> Option<NaiveDate> {
+    let a = year % 19;
+    let (b, c) = (year / 100, year % 100);
+    let h = (19 * a + b - b / 4 - (b - (b + 8) / 25 + 1) / 3 + 15) % 30;
+    let l = (32 + 2 * (b % 4) + 2 * (c / 4) - h - c % 4) % 7;
+    let m = (a + 11 * h + 22 * l) / 451;
+    let n = h + l - 7 * m + 114;
+    NaiveDate::from_ymd_opt(year, (n / 31) as u32, (n % 31 + 1) as u32)
+}
+/// Italian public holidays. Saint Francis (4 October) applies from 2026.
+pub fn italian_holiday(day: NaiveDate) -> bool {
+    matches!(
+        (day.month(), day.day()),
+        (1, 1 | 6) | (4, 25) | (5, 1) | (6, 2) | (8, 15) | (11, 1) | (12, 8 | 25 | 26)
+    ) || (day.month() == 10 && day.day() == 4 && day.year() >= 2026)
+        || easter(day.year()).and_then(|d| d.succ_opt()) == Some(day)
+}
+fn civil_date(day: &str) -> Option<NaiveDate> {
+    let shaped = day.len() == 10
+        && day.bytes().enumerate().all(|(i, b)| {
+            if i == 4 || i == 7 {
+                b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        });
+    shaped
+        .then(|| NaiveDate::parse_from_str(day, "%Y-%m-%d").ok())
+        .flatten()
+}
+/// Whether the owner settings close this host civil date to new meetings.
+pub fn closed_day(day: &str, settings: &Value) -> bool {
+    (settings["observeHolidays"] != false && civil_date(day).is_some_and(italian_holiday))
+        || settings["closedDates"]
+            .as_array()
+            .is_some_and(|dates| dates.iter().any(|d| d == day))
+}
+/// Validates the owner's closed dates and returns them sorted and unique.
+pub fn closed_dates(v: &Value) -> Result<Vec<String>> {
+    let list = v
+        .as_array()
+        .ok_or_else(|| anyhow!("Closed dates must be a list"))?;
+    let mut dates = list
+        .iter()
+        .map(|d| {
+            d.as_str()
+                .filter(|d| civil_date(d).is_some())
+                .map(str::to_owned)
+                .ok_or_else(|| anyhow!("Closed dates must be real dates written as YYYY-MM-DD"))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    dates.sort();
+    dates.dedup();
+    ensure!(dates.len() <= 366, "Use at most 366 closed dates");
+    Ok(dates)
 }
 pub fn zoned(day: &str, hour: f64, z: &str) -> Result<i64> {
     let zone: Tz = z.parse().map_err(|_| anyhow!("Invalid time zone"))?;
@@ -147,6 +204,76 @@ mod tests {
         let c = candidates(&v).unwrap();
         assert!(c.iter().all(|s| epoch(&text(s, "end")).unwrap()
             <= zoned("2030-10-07", 18.0, "Europe/Rome").unwrap()));
+    }
+    #[test]
+    fn italian_holidays_follow_the_civil_calendar() {
+        let holiday = |d: &str| italian_holiday(civil_date(d).unwrap());
+        for day in [
+            "2027-01-01",
+            "2027-01-06",
+            "2027-04-25",
+            "2027-05-01",
+            "2027-06-02",
+            "2027-08-15",
+            "2027-10-04",
+            "2027-11-01",
+            "2027-12-08",
+            "2027-12-25",
+            "2027-12-26",
+            // Easter Mondays, including the earliest and latest kinds of Easter.
+            "2025-04-21",
+            "2026-04-06",
+            "2027-03-29",
+            "2030-04-22",
+            "2038-04-26",
+            "2026-10-04",
+        ] {
+            assert!(holiday(day), "{day}");
+        }
+        for day in [
+            "2025-10-04",
+            "2027-03-28",
+            "2027-03-30",
+            "2027-12-24",
+            "2027-12-31",
+        ] {
+            assert!(!holiday(day), "{day}");
+        }
+    }
+    #[test]
+    fn closed_days_combine_holidays_and_owner_dates() {
+        let settings = json!({"observeHolidays":true,"closedDates":["2027-03-03"]});
+        assert!(closed_day("2027-03-03", &settings));
+        assert!(closed_day("2027-12-25", &settings));
+        assert!(!closed_day("2027-03-04", &settings));
+        assert!(!closed_day("2027-12-25", &json!({"observeHolidays":false})));
+        assert!(closed_day("2027-12-25", &json!({})));
+    }
+    #[test]
+    fn closed_dates_are_strict_sorted_and_bounded() {
+        assert_eq!(
+            closed_dates(&json!(["2027-03-03", "2027-01-02", "2027-03-03"])).unwrap(),
+            ["2027-01-02", "2027-03-03"]
+        );
+        for bad in [
+            json!("2027-03-03"),
+            json!([1]),
+            json!(["2027-3-3"]),
+            json!(["2027-02-30"]),
+            json!([" 2027-03-03"]),
+            json!(null),
+        ] {
+            assert!(closed_dates(&bad).is_err(), "{bad}");
+        }
+        let many = |n: i64| {
+            json!(
+                (0..n)
+                    .map(|i| shift("2027-01-01", i).unwrap())
+                    .collect::<Vec<_>>()
+            )
+        };
+        assert_eq!(closed_dates(&many(366)).unwrap().len(), 366);
+        assert!(closed_dates(&many(367)).is_err());
     }
     #[test]
     fn boundary_includes_exact_notice() {

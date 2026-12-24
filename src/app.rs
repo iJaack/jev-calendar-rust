@@ -99,7 +99,7 @@ fn merge(a: &Value, b: &Value) -> Value {
     result
 }
 pub fn default_settings() -> Value {
-    json!({"hours":{"start":9,"end":18},"timezone":"Europe/Rome","timezoneSource":"settings","timezoneUpdatedAt":null,"durationMinutes":30,"baseLocation":"","baseLocationProvider":"","baseLocationProviderId":"","baseLocationCoordinates":null,"minimumTravelBufferMinutes":10,"minimumBookingNoticeMinutes":0,"loadMode":w::default_load_mode(),"offCalendarLoad":w::default_off_calendar_load()})
+    json!({"hours":{"start":9,"end":18},"timezone":"Europe/Rome","timezoneSource":"settings","timezoneUpdatedAt":null,"durationMinutes":30,"baseLocation":"","baseLocationProvider":"","baseLocationProviderId":"","baseLocationCoordinates":null,"minimumTravelBufferMinutes":10,"minimumBookingNoticeMinutes":0,"loadMode":w::default_load_mode(),"offCalendarLoad":w::default_off_calendar_load(),"observeHolidays":true,"closedDates":[]})
 }
 impl App {
     pub(crate) fn env(&self, k: &str) -> String {
@@ -204,6 +204,10 @@ impl App {
     }
     fn travel_timezones(&self) -> bool {
         !self.demo && travel::enabled(Some(&self.env("JEV_TRAVEL_TIMEZONES")))
+    }
+    /// JEV_HOLIDAYS=off restores availability without holidays or closed dates.
+    fn closed_day(&self, settings: &Value, day: &str) -> bool {
+        travel::enabled(Some(&self.env("JEV_HOLIDAYS"))) && s::closed_day(day, settings)
     }
     async fn calendar_data(
         &self,
@@ -532,7 +536,9 @@ impl App {
         let mut preliminary = vec![];
         for day in &days {
             let request = json!({"day":day,"busy":busy,"durationMinutes":duration,"bufferMinutes":settings["minimumTravelBufferMinutes"],"hours":settings["hours"],"zone":zone,"source":host["source"],"limit":96,"notBefore":cutoff});
-            let mut slots = if inferred && !(1..=5).contains(&s::weekday(day)?) {
+            let mut slots = if self.closed_day(&settings, day)
+                || inferred && !(1..=5).contains(&s::weekday(day)?)
+            {
                 vec![]
             } else if inferred {
                 array(&travel::slot_path(&request, &all_events, None)?["candidates"])
@@ -571,7 +577,15 @@ impl App {
                 .filter(|v| s::overlaps(&da, &db, v))
                 .cloned()
                 .collect();
-            let input = json!({"day":day,"zone":day_zone,"hours":settings["hours"],"busy":day_busy,"events":day_events,"rules":rules,"learning":learning,"weekBusy":context_busy,"weekEvents":context_events,"weekBookings":bookings,"loadMode":settings["loadMode"],"offCalendarLoad":settings["offCalendarLoad"],"candidates":preliminary[index]});
+            let monday = s::monday(day)?;
+            let mut closed_dates = vec![];
+            for n in 0..5 {
+                let d = s::shift(&monday, n)?;
+                if self.closed_day(&settings, &d) {
+                    closed_dates.push(d);
+                }
+            }
+            let input = json!({"closedDates":closed_dates,"day":day,"zone":day_zone,"hours":settings["hours"],"busy":day_busy,"events":day_events,"rules":rules,"learning":learning,"weekBusy":context_busy,"weekEvents":context_events,"weekBookings":bookings,"loadMode":settings["loadMode"],"offCalendarLoad":settings["offCalendarLoad"],"candidates":preliminary[index]});
             let load = w::day(&input)?;
             let arranged = w::arrange(&input)?;
             let ranked = w::rank(
@@ -1181,6 +1195,16 @@ impl App {
                 } else {
                     &current["offCalendarLoad"]
                 })?;
+            if let Some(observe) = input.get("observeHolidays") {
+                ensure!(
+                    observe.is_boolean(),
+                    "Observe holidays must be true or false"
+                );
+                settings["observeHolidays"] = observe.clone();
+            }
+            if let Some(dates) = input.get("closedDates") {
+                settings["closedDates"] = json!(s::closed_dates(dates)?);
+            }
             self.db.put("settings", &settings)?;
             return Ok(response(200, json!({"ok":true,"settings":settings})));
         }

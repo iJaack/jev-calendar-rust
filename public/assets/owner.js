@@ -116,11 +116,17 @@ try {
   $('default-duration').value = settings.durationMinutes;
   $('min-buffer').value = settings.minimumTravelBufferMinutes;
   $('min-notice-hours').value = (settings.minimumBookingNoticeMinutes || 0) / 60;
+  fillClosedDays(settings);
   $('current-timezone').textContent = `${(settings.timezone || detectedTimeZone()).replaceAll('_', ' ')} · ${settings.timezoneSource || 'saved'}`;
   fillLoadSettings(settings);
   await syncTimeZone();
 } catch (error) { message(error.message, true); }
 
+
+function fillClosedDays(settings) {
+  $('observe-holidays').checked = settings.observeHolidays !== false;
+  $('closed-dates').value = (settings.closedDates || []).join('\n');
+}
 
 function fillLoadSettings(settings) {
   const mode = settings.loadMode || {};
@@ -192,7 +198,8 @@ $('settings-form').addEventListener('submit', async (event) => {
   try {
     const noticeHours = Number($('min-notice-hours').value);
     if (!Number.isFinite(noticeHours) || noticeHours < 0 || noticeHours > 168 || !Number.isInteger(noticeHours * 60)) throw new Error('Enter advance notice between 0 and 168 hours');
-    const result = await request('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ baseLocation, baseLocationProviderId: selectedProviderId, addressSelectionToken: selectedAddressToken, hours: { start: Number($('start-hour').value), end: Number($('end-hour').value) }, durationMinutes: Number($('default-duration').value), minimumTravelBufferMinutes: Number($('min-buffer').value), minimumBookingNoticeMinutes: noticeHours * 60 }) });
+    const result = await request('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ baseLocation, baseLocationProviderId: selectedProviderId, addressSelectionToken: selectedAddressToken, hours: { start: Number($('start-hour').value), end: Number($('end-hour').value) }, durationMinutes: Number($('default-duration').value), minimumTravelBufferMinutes: Number($('min-buffer').value), minimumBookingNoticeMinutes: noticeHours * 60, observeHolidays: $('observe-holidays').checked, closedDates: $('closed-dates').value.split('\n').map((line) => line.trim()).filter(Boolean) }) });
+    fillClosedDays(result.settings);
     addressInput.value = result.settings.baseLocation || ''; selectedAddress = addressInput.value; selectedProviderId = result.settings.baseLocationProviderId || ''; selectedAddressToken = '';
     addressHelp.textContent = selectedProviderId ? 'Verified complete address.' : 'Start typing, then choose a complete address.'; addressHelp.className = selectedProviderId ? 'verified' : '';
     message('Settings saved locally. Jev will refresh the advance notice in the background every six hours.');
