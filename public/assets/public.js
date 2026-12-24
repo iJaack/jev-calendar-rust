@@ -48,6 +48,10 @@ function bookingError(lang, code) {
     account_changed: ['The calendar setup changed. Choose the time again.', "Il calendario è cambiato. Scegli di nuovo l'orario."],
     contact_jaack: ['This needs a manual check. Please contact Jaack.', 'Serve un controllo manuale. Contatta Jaack.'],
     creation_unconfirmed: ['The booking could not be confirmed. Try again: your request has been saved.', 'Non sono riuscito a confermare la prenotazione. Riprova: la tua richiesta è salvata.'],
+    invite_invalid: ['This personal link is not valid. Ask Jaack for a new one.', 'Questo link personale non è valido. Chiedine uno nuovo a Jaack.'],
+    invite_expired: ['This personal link has expired. Ask Jaack for a new one.', 'Questo link personale è scaduto. Chiedine uno nuovo a Jaack.'],
+    invite_revoked: ['This personal link is no longer active. Ask Jaack for a new one.', 'Questo link personale non è più attivo. Chiedine uno nuovo a Jaack.'],
+    invite_used: ['This personal link has already been used. The calendar invitation has the links to change that meeting.', "Questo link personale è già stato usato. L'invito in calendario ha i link per modificare quell'incontro."],
     rate_limited: ['Too many requests. Please try again later.', 'Troppe richieste. Riprova più tardi.'],
     service_unavailable: ['Booking is temporarily unavailable. Please try again.', 'Le prenotazioni non sono disponibili al momento. Riprova.'],
   };

@@ -141,7 +141,7 @@ impl App {
             "Keep the original meeting length when rescheduling."
         );
         let duration = (epoch(&end).unwrap_or(0) - epoch(&start).unwrap_or(0)) / 60_000;
-        let fresh=self.availability(&json!({"date":change["date"],"viewerTimeZone":change["viewerTimeZone"],"durationMinutes":duration}),None,None,192).await?;
+        let fresh=self.availability(&json!({"date":change["date"],"viewerTimeZone":change["viewerTimeZone"],"durationMinutes":duration}),None,None,192,false).await?;
         ensure!(
             array(&fresh["candidates"])
                 .iter()
@@ -367,6 +367,15 @@ impl App {
     pub(crate) async fn book(&self, input: &Value) -> Result<(u16, Value)> {
         let key = text(input, "idempotencyKey");
         let prior = self.db.get(&key)?;
+        let invite = self.invite(input)?;
+        let invited;
+        let (input, skip_caps) = match &invite {
+            Some(row) => {
+                invited = self.invited_booking(row, input, &prior)?;
+                (&invited, row["skipCaps"] == 1)
+            }
+            None => (input, false),
+        };
         let v = self.normalize_booking(input, &prior)?;
         if !prior.is_null() {
             ensure!(
@@ -432,7 +441,7 @@ impl App {
                 &zone,
             )?
         };
-        let fresh=self.availability(&json!({"date":date,"viewerTimeZone":zone,"durationMinutes":input["durationMinutes"]}),None,None,192).await?;
+        let fresh=self.availability(&json!({"date":date,"viewerTimeZone":zone,"durationMinutes":input["durationMinutes"]}),None,None,192,skip_caps).await?;
         ensure!(
             array(&fresh["candidates"])
                 .iter()

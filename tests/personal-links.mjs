@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import {createServer, request} from 'node:http';
 import {once} from 'node:events';
 import {spawn} from 'node:child_process';
-import {createHash} from 'node:crypto';
+import {createHash, createHmac, randomBytes} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {testDocument} from './booking-types-dom.mjs';
 import {fixture, root, binary, port} from './provider-fixture.mjs';
@@ -176,4 +176,113 @@ test('dashboard selects the link and says so when copying is blocked, and offers
   await page.fire(page.get('invite-copy'));
   assert.ok(selected);
   assert.match(page.get('invite-status').textContent, /selected/);
+});
+
+const rome = {viewerTimeZone: 'Europe/Rome', durationMinutes: 30};
+const guest = {guestName: 'Maya', guestEmail: 'maya@example.test'};
+const minutes = slot => (Date.parse(slot.end) - Date.parse(slot.start)) / 60_000;
+const json = async (f, path, body) => { const r = await f.api(path, body); return {status: r.status, ...(await r.json())}; };
+// Without booking types the preview refresh after a booking is asynchronous.
+async function ready(f, path, body) {
+  for (let i = 0; i < 200; i += 1) {
+    const value = await json(f, path, body);
+    if (value.code !== 'calendar_refreshing') return value;
+    await sleep(20);
+  }
+  throw Error('Preview never refreshed');
+}
+
+test('the guest sees only the link they were given', async t => {
+  const f = await fixture(t, {bookingTypes: types, bookingAccounts: true});
+  const made = await createLink(f, {bookingType: 'team1'});
+  const view = await json(f, '/api/invite/view', {invite: made.token});
+  assert.deepEqual(view, {status: 200, guestName: 'Maya', topic: 'The grant budget', durationMinutes: 45, bookingTypeLabel: 'Team1', expiresAt: made.expiresAt});
+});
+
+test('anything in the invite field must verify, with no fallback to public rules', async t => {
+  const f = await fixture(t);
+  const made = await createLink(f);
+  const unknown = randomBytes(12).toString('base64url');
+  const forged = unknown + '.' + createHmac('sha256', 'synthetic-key').update('jev-booking-invite-v1:' + unknown).digest('base64url');
+  const slots = await json(f, '/api/availability', {...rome, date: '2030-10-07', durationMinutes: 45});
+  const management = 'eHh4eHh4eHh4eHh4.' + createHmac('sha256', 'synthetic-key').update('jev-booking-management-v1:eHh4eHh4eHh4eHh4').digest('base64url');
+  const tampered = made.token.slice(0, -2) + (made.token.endsWith('A_') ? 'B_' : 'A_');
+  for (const invite of ['', null, 0, false, {}, [], 'nonsense', forged, management, tampered, ' ' + made.token]) {
+    const label = JSON.stringify(invite);
+    for (const [path, body] of [['/api/invite/view', {}], ['/api/availability', {...rome, date: '2030-10-07'}], ['/api/available-dates', {...rome, month: '2030-10'}], ['/api/book', {...rome, ...slots.candidates[0], ...guest, date: '2030-10-07', idempotencyKey: 'synthetic-bad-invite'}]]) {
+      const value = await json(f, path, {...body, invite});
+      assert.deepEqual([value.status, value.code], [400, 'invite_invalid'], `${path} ${label}`);
+    }
+  }
+  assert.equal((await json(f, '/api/invite/view', {})).code, 'invite_invalid');
+  assert.equal(f.state.creationCount, 0);
+  // A personal link is not a management capability.
+  assert.equal((await json(f, '/api/booking/view', {token: made.token})).code, 'link_invalid');
+});
+
+test('expired and revoked links say which', async t => {
+  const f = await fixture(t);
+  const revoked = await createLink(f), expired = await createLink(f);
+  await call(f, 'DELETE', {id: revoked.id});
+  f.store.db.prepare('UPDATE invites SET expires_at=? WHERE id=?').run(new Date(Date.now() - 1000).toISOString(), expired.id);
+  for (const [link, code] of [[revoked, 'invite_revoked'], [expired, 'invite_expired']])
+    for (const path of ['/api/invite/view', '/api/availability', '/api/available-dates'])
+      assert.equal((await json(f, path, {...rome, date: '2030-10-07', month: '2030-10', invite: link.token})).code, code, path);
+});
+
+test('load limits are skipped only by a link that allows it, and nothing else is', async t => {
+  const f = await fixture(t, {loadMode: null, holidayFlag: ''});
+  const strict = await createLink(f, {durationMinutes: 30}), past = await createLink(f, {durationMinutes: 30, skipCaps: true});
+  const date = '2030-10-08';
+  const publicDay = await json(f, '/api/availability', {...rome, date});
+  assert.equal(publicDay.candidates.length, 1, 'Default limits offer one time a day');
+  for (const extra of [{skipCaps: true}, {loadMode: {mode: 'normal'}}, {skip_caps: true}, {trust: true}, {settings: {loadMode: {mode: 'normal'}}}])
+    assert.deepEqual((await json(f, '/api/availability', {...rome, date, ...extra})).candidates, publicDay.candidates, JSON.stringify(extra));
+  assert.deepEqual((await json(f, '/api/availability', {...rome, date, invite: strict.token})).candidates, publicDay.candidates);
+  const invited = await json(f, '/api/availability', {...rome, date, invite: past.token});
+  assert.ok(invited.candidates.length > 1);
+  // Closed days and calendar conflicts still block.
+  for (const closed of ['2030-12-25', '2030-10-12']) assert.deepEqual((await json(f, '/api/availability', {...rome, date: closed, invite: past.token})).candidates, []);
+  const monday = await json(f, '/api/availability', {...rome, date: '2030-10-07', invite: past.token});
+  assert.ok(monday.candidates.every(c => Date.parse(c.start) >= Date.parse('2030-10-07T08:10:00Z')), 'Busy block and its buffer');
+});
+
+test('the month preview and the fresh booking check agree past the limits', async t => {
+  const f = await fixture(t, {loadMode: {mode: 'ultraHeavy', tiers: {ultraHeavy: {maxPerDay: 1, maxPerWeek: 1}}}});
+  const past = await createLink(f, {durationMinutes: 30, skipCaps: true});
+  // A Monday, the day a weekly cap of one reaches first.
+  const day = new Date(Date.now() + 14 * 86_400_000); while (day.getUTCDay() !== 1) day.setUTCDate(day.getUTCDate() + 1);
+  const date = day.toISOString().slice(0, 10), month = {...rome, month: date.slice(0, 7)};
+  const first = await ready(f, '/api/availability', {...rome, date});
+  assert.equal(first.candidates.length, 1);
+  assert.equal((await json(f, '/api/book', {...rome, ...first.candidates[0], ...guest, date, idempotencyKey: 'synthetic-public-first'})).status, 201);
+  assert.deepEqual((await ready(f, '/api/availability', {...rome, date})).candidates, [], 'The public week is full');
+  const dates = await ready(f, '/api/available-dates', {...month, invite: past.token});
+  assert.ok(dates.dates.includes(date));
+  assert.ok(!(await ready(f, '/api/available-dates', month)).dates.includes(date));
+  const slot = dates.availabilityByDate[date].candidates.at(-1);
+  const publicTry = await json(f, '/api/book', {...rome, ...slot, ...guest, date, idempotencyKey: 'synthetic-public-second', skipCaps: true, loadMode: {mode: 'normal'}});
+  assert.equal(publicTry.code, 'slot_unavailable');
+  const booked = await json(f, '/api/book', {...rome, ...slot, ...guest, date, invite: past.token, idempotencyKey: 'synthetic-past-limits'});
+  assert.equal(booked.status, 201, JSON.stringify(booked));
+});
+
+test('length, type and default title come from the link, not the request', async t => {
+  const f = await fixture(t, {bookingTypes: types, bookingAccounts: true});
+  const made = await createLink(f, {bookingType: 'team1'});
+  const asked = {...rome, date: '2030-10-08', invite: made.token, bookingType: 'personal'};
+  const day = await json(f, '/api/availability', asked);
+  assert.equal(day.durationMinutes, 45);
+  assert.ok(day.candidates.length && day.candidates.every(c => minutes(c) === 45));
+  const month = await json(f, '/api/available-dates', {...rome, month: new Date().toISOString().slice(0, 7), invite: made.token});
+  assert.equal(month.durationMinutes, 45);
+  const slot = day.candidates[0];
+  const short = {start: slot.start, end: new Date(Date.parse(slot.start) + 30 * 60_000).toISOString()};
+  assert.equal((await json(f, '/api/book', {...asked, ...short, ...guest, idempotencyKey: 'synthetic-wrong-length'})).code, 'invalid_request');
+  const result = await json(f, '/api/book', {...asked, ...slot, ...guest, meetingTitle: '  ', idempotencyKey: 'synthetic-invited-type'});
+  assert.equal(result.status, 201, JSON.stringify(result));
+  assert.equal(result.booking.bookingTypeLabel, 'Team1');
+  assert.equal(result.booking.meetingTitle, 'The grant budget');
+  assert.ok(!JSON.stringify(result).includes(made.id));
+  assert.deepEqual([...f.state.eventDestinations.values()].map(d => d.calendar), ['team-work@group.example.test']);
 });

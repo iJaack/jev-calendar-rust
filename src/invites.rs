@@ -1,7 +1,7 @@
 //! Personal links: an owner-made page for one named guest and one booking.
 
 use crate::{app::App, array, crypto, epoch, iso, now, text};
-use anyhow::{Result, ensure};
+use anyhow::{Result, anyhow, ensure};
 use serde_json::{Value, json};
 
 const LIFETIME_MS: i64 = 14 * 86_400_000;
@@ -34,7 +34,78 @@ fn state(row: &Value) -> &'static str {
     }
 }
 
+/// Refuses any link that cannot take a new booking.
+fn usable(row: &Value) -> Result<()> {
+    match state(row) {
+        "active" => Ok(()),
+        "used" => Err(anyhow!("This personal link has already been used.")),
+        "revoked" => Err(anyhow!("This personal link is no longer active.")),
+        _ => Err(anyhow!("This personal link has expired.")),
+    }
+}
+
 impl App {
+    /// The link a request names. `None` only when the field is absent: anything
+    /// sent in it must verify, so a bad link never falls back to public rules.
+    pub(crate) fn invite(&self, input: &Value) -> Result<Option<Value>> {
+        let Some(token) = input.get("invite") else {
+            return Ok(None);
+        };
+        let id = crypto::invite_id(&self.secret, token.as_str().unwrap_or(""))?;
+        let row = self.db.invite(&id)?;
+        ensure!(!row.is_null(), "This personal link is invalid.");
+        Ok(Some(row))
+    }
+    /// The availability request as the server will answer it, and whether it may
+    /// go past the load limits. Only a stored link can grant that.
+    pub(crate) fn guest_request(&self, input: &Value) -> Result<(Value, bool)> {
+        let mut request = input.clone();
+        let Some(row) = self.invite(input)? else {
+            return Ok((request, false));
+        };
+        usable(&row)?;
+        request["durationMinutes"] = row["durationMinutes"].clone();
+        Ok((request, row["skipCaps"] == 1))
+    }
+    pub(crate) fn invite_view(&self, input: &Value) -> Result<Value> {
+        let row = self
+            .invite(input)?
+            .ok_or_else(|| anyhow!("This personal link is invalid."))?;
+        usable(&row)?;
+        Ok(
+            json!({"guestName":row["guestName"],"topic":row["topic"],"durationMinutes":row["durationMinutes"],"bookingTypeLabel":Self::type_label(&self.invite_types()?, &row["bookingType"]),"expiresAt":row["expiresAt"]}),
+        )
+    }
+    /// A booking request with everything the link decides taken from the link.
+    /// `prior` is the booking already stored under this request key, if any.
+    pub(crate) fn invited_booking(
+        &self,
+        row: &Value,
+        input: &Value,
+        prior: &Value,
+    ) -> Result<Value> {
+        // Replaying a booking this link already made needs no usable link.
+        let replay = prior["inviteId"] == row["id"]
+            && (prior["status"] == "confirmed" || prior["status"] == "pending");
+        if !replay {
+            usable(row)?;
+        }
+        let length = epoch(&text(input, "end"))
+            .zip(epoch(&text(input, "start")))
+            .map(|(end, start)| end - start);
+        ensure!(
+            length == row["durationMinutes"].as_i64().map(|m| m * 60_000),
+            "Invalid booking request"
+        );
+        let mut request = input.clone();
+        request["durationMinutes"] = row["durationMinutes"].clone();
+        request["bookingType"] = row["bookingType"].clone();
+        let title = &input["meetingTitle"];
+        if title.is_null() || title.as_str().is_some_and(|t| t.trim().is_empty()) {
+            request["meetingTitle"] = row["topic"].clone();
+        }
+        Ok(request)
+    }
     /// Configured types as far as pages may know them: never the destination calendar.
     fn invite_types(&self) -> Result<Vec<Value>> {
         Ok(array(&self.booking_types()?)

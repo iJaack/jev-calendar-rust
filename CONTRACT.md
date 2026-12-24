@@ -7,6 +7,7 @@ The authoritative oracle is reference/, identified by evidence/baseline-manifest
 | /, /manage, /privacy, /assets/* | GET, HEAD | Public static files; canonical path containment |
 | /health, /api/config | GET, HEAD | Public bounded status, no account identities or credentials |
 | /api/availability, /api/available-dates | POST | Public JSON, host/origin/header checks and rate limiting (120 availability, 5 booking and 60 management requests per client per 15 min, 1 h and 15 min) |
+| /api/invite/view | POST | Signed personal link; returns only guestName, topic, durationMinutes, bookingTypeLabel and expiresAt; rate limited with availability |
 | /api/book | POST | Public named guest/email, fresh availability, durable reservation and idempotency |
 | /api/booking/view, /api/booking/slots, /api/booking/change | POST | Signed guest capability, expiry, revision and provider reconciliation |
 | /owner | GET, HEAD | Private dashboard; public shortcut redirects to configured private origin |
@@ -41,4 +42,6 @@ Closed days: `/api/settings` also carries `observeHolidays` (boolean, default tr
 
 The public gateway answers HEAD with the matching GET status and headers and no body; it asks the private service with GET.
 
-Guest-facing errors (availability, book, booking view/slots/change, gateway 429 and 502) keep `error` unchanged and add a stable `code` for known causes. Clients must treat a missing or unknown code as a generic failure.
+Personal links: `/api/availability`, `/api/available-dates` and `/api/book` take an optional `invite`. A present field must verify, whatever its type; it never falls back to public rules. Length, booking type and load-limit skipping come from the stored link. Skipping means load mode `normal` for that request only: conflicts, buffers, notice, hours, holidays, travel days and workload bands still apply. A booking's end must match the link's length, and an empty meeting title becomes the topic. Error codes: `invite_invalid`, `invite_expired`, `invite_revoked`, `invite_used`.
+
+Guest-facing errors (availability, invite view, book, booking view/slots/change, gateway 429 and 502) keep `error` unchanged and add a stable `code` for known causes. Clients must treat a missing or unknown code as a generic failure.

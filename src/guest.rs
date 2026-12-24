@@ -55,6 +55,10 @@ pub(crate) fn code(message: &str) -> Option<&'static str> {
         }
         "This meeting link is no longer available. Please contact Jaack."
         | "This meeting is no longer available." => "link_unavailable",
+        "This personal link is invalid." => "invite_invalid",
+        "This personal link has expired." => "invite_expired",
+        "This personal link is no longer active." => "invite_revoked",
+        "This personal link has already been used." => "invite_used",
         "This meeting has been cancelled." => "meeting_cancelled",
         "This meeting has already started. Please contact Jaack for changes." => "meeting_started",
         "Finish the pending change before choosing another time."

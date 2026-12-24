@@ -346,9 +346,9 @@ impl App {
         snapshot["previewMaxAgeMs"] = json!(self.preview_max_age_ms());
         Ok(snapshot)
     }
-    async fn preview_availability(&self, input: &Value) -> Result<Value> {
+    async fn preview_availability(&self, input: &Value, skip_caps: bool) -> Result<Value> {
         if self.demo {
-            return self.availability(input, None, None, 12).await;
+            return self.availability(input, None, None, 12, skip_caps).await;
         }
         let settings = self.settings()?;
         let viewer = if s::valid_zone(&text(input, "viewerTimeZone")) {
@@ -361,11 +361,13 @@ impl App {
         if !day.is_empty() {
             let today = s::date(now(), &viewer)?;
             if day < today || day > s::shift(&today, 90)? {
-                return self.availability(input, None, None, 12).await;
+                return self.availability(input, None, None, 12, skip_caps).await;
             }
         }
         let snapshot = self.preview_snapshot()?;
-        let mut result = self.availability(input, None, Some(&snapshot), 12).await?;
+        let mut result = self
+            .availability(input, None, Some(&snapshot), 12, skip_caps)
+            .await?;
         result["snapshotAgeMs"] = snapshot["snapshotAgeMs"].clone();
         result["previewMaxAgeMs"] = snapshot["previewMaxAgeMs"].clone();
         Ok(result)
@@ -376,6 +378,8 @@ impl App {
         calendar: Option<&Calendar>,
         snapshot: Option<&Value>,
         limit: usize,
+        // Set only from a stored personal link, never from a request field.
+        skip_caps: bool,
     ) -> Result<Value> {
         let owned = if !self.demo && calendar.is_none() && snapshot.is_none() {
             Some(self.providers.calendar()?)
@@ -562,6 +566,11 @@ impl App {
             self.db.feedback()?
         };
         let bookings = self.db.active_bookings()?;
+        let load_mode = if skip_caps {
+            json!({"mode":"normal"})
+        } else {
+            settings["loadMode"].clone()
+        };
         let mut candidates = vec![];
         let mut origins = vec![];
         for (index, day) in days.iter().enumerate() {
@@ -592,7 +601,7 @@ impl App {
                     closed_dates.push(d);
                 }
             }
-            let input = json!({"closedDates":closed_dates,"day":day,"zone":day_zone,"hours":settings["hours"],"busy":day_busy,"events":day_events,"rules":rules,"learning":learning,"weekBusy":context_busy,"weekEvents":context_events,"weekBookings":bookings,"loadMode":settings["loadMode"],"offCalendarLoad":settings["offCalendarLoad"],"candidates":preliminary[index]});
+            let input = json!({"closedDates":closed_dates,"day":day,"zone":day_zone,"hours":settings["hours"],"busy":day_busy,"events":day_events,"rules":rules,"learning":learning,"weekBusy":context_busy,"weekEvents":context_events,"weekBookings":bookings,"loadMode":load_mode,"offCalendarLoad":settings["offCalendarLoad"],"candidates":preliminary[index]});
             let load = w::day(&input)?;
             let arranged = w::arrange(&input)?;
             let ranked = w::rank(
@@ -627,7 +636,7 @@ impl App {
         result["travel"] = json!({"inPersonEventCount":events.iter().filter(|e| e["inPerson"] == true).count(),"maximumBufferMinutes":settings["minimumTravelBufferMinutes"],"routeProvider":"none","adviceSource":"none"});
         Ok(result)
     }
-    async fn dates(&self, input: &Value) -> Result<Value> {
+    async fn dates(&self, input: &Value, skip_caps: bool) -> Result<Value> {
         let month = text(input, "month");
         static MONTH: LazyLock<regex::Regex> =
             LazyLock::new(|| regex::Regex::new(r"^\d{4}-(0[1-9]|1[0-2])$").expect("static regex"));
@@ -701,6 +710,7 @@ impl App {
                     None,
                     snapshot.as_ref(),
                     12,
+                    skip_caps,
                 )
                 .await?;
             if let Some(snapshot) = &snapshot {
@@ -1253,10 +1263,18 @@ impl App {
             ));
         }
         if method == Method::POST && path == "/api/availability" {
-            return Ok(response(200, self.preview_availability(input).await?));
+            let (input, skip_caps) = self.guest_request(input)?;
+            return Ok(response(
+                200,
+                self.preview_availability(&input, skip_caps).await?,
+            ));
         }
         if method == Method::POST && path == "/api/available-dates" {
-            return Ok(response(200, self.dates(input).await?));
+            let (input, skip_caps) = self.guest_request(input)?;
+            return Ok(response(200, self.dates(&input, skip_caps).await?));
+        }
+        if method == Method::POST && path == "/api/invite/view" {
+            return Ok(response(200, self.invite_view(input)?));
         }
         if method == Method::POST
             && [
@@ -1292,6 +1310,7 @@ impl App {
                     None,
                     None,
                     12,
+                    false,
                 )
                 .await?
             } else {
@@ -1416,6 +1435,7 @@ fn allow(method: &Method, path: &str) -> bool {
             && [
                 "/api/availability",
                 "/api/available-dates",
+                "/api/invite/view",
                 "/api/book",
                 "/api/booking/view",
                 "/api/booking/slots",
