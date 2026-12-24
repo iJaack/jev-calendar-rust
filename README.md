@@ -73,6 +73,10 @@ The shared preview and fresh confirmation paths read events from 30 days before 
 
 Italian public holidays (1 and 6 January, Easter Monday, 25 April, 1 May, 2 June, 15 August, 4 October from 2026, 1 November, 8, 25 and 26 December) and the owner's `closedDates` offer no new times in month, day, booking or reschedule. The date tested is the host's civil date in that day's host zone, and closed days do not use up the weekly load cap. The dashboard edits `observeHolidays` (default on) and `closedDates` (at most 366 `YYYY-MM-DD` dates). `JEV_HOLIDAYS=off`, `0` or `false` disables both without migration.
 
+## Link previews
+
+`/` carries description, Open Graph and Twitter tags that point at `https://book.jaack.me/assets/og.png` (1200x630, content digest in the URL).
+
 ## Booking types
 
 When a valid `bookingTypes` setting is stored and `JEV_BOOKING_TYPES` is enabled (the default), the public form requires a choice under “What is this for?”. Each type routes new events to its configured Google account and calendar. Public responses expose only ids and labels; the session-protected owner dashboard lists destinations and flags disconnected accounts. Availability still checks every calendar of every connected account. A destination must be connected and its calendar writable (`writer`/`owner`), or `primary`.

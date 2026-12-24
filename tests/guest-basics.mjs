@@ -36,3 +36,20 @@ test('dashboard edits holidays and closed dates through the settings form', asyn
   assert.equal(saved.at(-1).observeHolidays, true);
   assert.deepEqual([...saved.at(-1).closedDates], ['2030-05-02', '2030-05-03']);
 });
+
+test('a shared booking link has a description and a 1200x630 preview image', () => {
+  const document = testDocument(read('public/index.html'));
+  const meta = name => document.querySelector(`meta[name="${name}"]`)?.getAttribute('content') ?? document.querySelector(`meta[property="${name}"]`)?.getAttribute('content');
+  const image = `https://book.jaack.me/assets/og.png?v=${digest('public/assets/og.png')}`;
+  assert.ok(meta('description'));
+  for (const name of ['og:description', 'twitter:description']) assert.equal(meta(name), meta('description'), name);
+  for (const name of ['og:title', 'twitter:title']) assert.equal(meta(name), 'Meet with Jaack', name);
+  for (const name of ['og:image', 'twitter:image']) assert.equal(meta(name), image, name);
+  assert.equal(meta('og:url'), 'https://book.jaack.me/');
+  assert.equal(meta('og:type'), 'website');
+  assert.equal(meta('twitter:card'), 'summary_large_image');
+  const png = readFileSync(new URL('../public/assets/og.png', import.meta.url));
+  assert.equal(png.subarray(1, 4).toString(), 'PNG');
+  assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20), meta('og:image:width'), meta('og:image:height')], [1200, 630, '1200', '630']);
+  assert.ok(png.length < 200_000);
+});
