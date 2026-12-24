@@ -643,6 +643,17 @@ mod invite_storage_tests {
         let refused = db.reserve(&attempt("second", 9), Some("link")).unwrap_err();
         assert_eq!(
             refused.to_string(),
+            "The booking made with this link is not yet confirmed. Please contact Jaack."
+        );
+        assert_eq!(count(), 1);
+        db.execute(
+            "UPDATE bookings SET status='confirmed' WHERE idempotency_key='first'",
+            &[],
+        )
+        .unwrap();
+        let refused = db.reserve(&attempt("second", 9), Some("link")).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
             "This personal link has already been used."
         );
         assert_eq!(count(), 1);
