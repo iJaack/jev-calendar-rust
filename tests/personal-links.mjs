@@ -297,10 +297,11 @@ const [mon, tue, wed, thu, fri] = (() => {
   const holiday = /-(01-01|01-06|04-25|05-01|06-02|08-15|10-04|11-01|12-08|12-25|12-26)$/;
   // Easter Monday is covered by skipping any week that starts in its range.
   const unsuitable = () => day.getUTCDay() !== 1 || key(0).slice(0, 7) !== key(4).slice(0, 7)
-    || [0, 1, 2, 3, 4].some(n => holiday.test(key(n))) || /-(03-(2|3)|04-([01]|2[0-6]))/.test(key(0));
+    || [0, 1, 2, 3, 4, 7, 8, 9, 10, 11].some(n => holiday.test(key(n))) || /-(03-(1|2|3)|04-([01]|2[0-6]))/.test(key(0));
   while (unsuitable()) next();
   return [0, 1, 2, 3, 4].map(key);
 })();
+const nextWeek = date => new Date(Date.parse(date) + 7 * 86_400_000).toISOString().slice(0, 10);
 let attempts = 0;
 async function take(f, date, extra = {}) {
   const day = await ready(f, '/api/availability', {...rome, date, ...(extra.invite ? {invite: extra.invite} : {})});
@@ -401,6 +402,135 @@ test('rescheduling a link booking keeps its stored permission', async t => {
   const slots = await moves(f, invited.token, mon);
   assert.ok(slots.candidates.length);
   assert.equal((await move(f, invited.token, mon, slots.candidates.at(-1))).http, 200);
+});
+
+// A calendar that reports the events this service created, as Google does, with
+// uneven outside load so that the days of a week rank differently.
+async function live(t, {quiet = false} = {}) {
+  const f = await fixture(t, {loadMode: oneADay, holidayFlag: ''});
+  f.state.reflect = true;
+  f.state.busyList = (quiet ? [] : [[tue, 1], [wed, 1.5], [thu, 2]]).map(([day, hours]) => ({start: day + 'T12:00:00.000Z', end: new Date(Date.parse(day + 'T12:00:00.000Z') + hours * 3_600_000).toISOString()}));
+  // The preview read at startup predates that load.
+  await f.restart();
+  return f;
+}
+const retry = async (f, token) => {
+  const view = await json(f, '/api/booking/view', {token});
+  const reply = await f.api('/api/booking/change', {token, action: 'retry', revision: view.revision});
+  return {http: reply.status, ...(await reply.json())};
+};
+/** A move saved by this service that Google refused before applying it. */
+async function unfinished(f, token, date) {
+  const slot = (await moves(f, token, date)).candidates[0];
+  assert.ok(slot, date + ' is offered to the move');
+  f.state.failMove = true;
+  assert.equal((await move(f, token, date, slot)).code, 'change_unconfirmed');
+  return slot;
+}
+const linkFor = async f => (await createLink(f, {durationMinutes: 30, skipCaps: true})).token;
+
+test('an unfinished move keeps its days after others fill the week and a restart', async t => {
+  const f = await live(t);
+  const first = await take(f, mon);
+  await take(f, fri);
+  const slot = await unfinished(f, first.token, tue);
+  await f.restart();
+  const open = await openDates(f);
+  assert.ok(!open.includes(mon) && !open.includes(tue), 'Both days are held: ' + open);
+  for (const date of open) await take(f, date);
+  assert.equal(await openTimes(f, mon) + await openTimes(f, tue), 0, 'Both days stay closed to new guests');
+  const done = await retry(f, first.token);
+  assert.equal(done.http, 200, JSON.stringify(done));
+  assert.equal(Date.parse(done.start), Date.parse(slot.start));
+  assert.equal(await openTimes(f, tue), 0);
+});
+
+test('an unfinished move to another week keeps its day past a linked booking there', async t => {
+  const f = await live(t);
+  const first = await take(f, mon);
+  const slot = await unfinished(f, first.token, nextWeek(wed));
+  await take(f, nextWeek(thu), {invite: await linkFor(f)});
+  for (const date of [nextWeek(mon), nextWeek(tue)]) await take(f, date, {invite: await linkFor(f)});
+  await f.restart();
+  assert.equal(await openTimes(f, mon) + await openTimes(f, nextWeek(wed)), 0);
+  const done = await retry(f, first.token);
+  assert.equal(done.http, 200, JSON.stringify(done));
+  assert.equal(Date.parse(done.start), Date.parse(slot.start));
+});
+
+test('a pending booking retries after linked bookings fill its week and shift its day', async t => {
+  const f = await live(t);
+  const offered = (await ready(f, '/api/availability', {...rome, date: tue})).candidates[0];
+  const body = {...rome, ...offered, ...guest, date: tue, idempotencyKey: 'synthetic-held-pending'};
+  f.state.loseCreate = true;
+  assert.equal((await json(f, '/api/book', body)).status, 503);
+  f.state.events.clear();
+  for (const date of [mon, wed, thu]) await take(f, date, {invite: await linkFor(f)});
+  // An outside meeting before the held time moves the grid of offered times.
+  f.state.busyList.push({start: tue + 'T08:00:00.000Z', end: tue + 'T08:05:00.000Z'});
+  assert.equal(await openTimes(f, tue), 0);
+  const done = await json(f, '/api/book', body);
+  assert.equal(done.status, 201, JSON.stringify(done));
+});
+
+test('a held time still obeys conflicts, hours, closures and notice', async t => {
+  const f = await live(t);
+  const first = await take(f, mon);
+  const slot = await unfinished(f, first.token, tue);
+  const settings = f.store.getSetting('settings');
+  const events = f.state.updateCount, outside = [...f.state.busyList];
+  const refused = async why => {
+    const reply = await retry(f, first.token);
+    assert.equal(reply.code, 'slot_unavailable', why + ' ' + JSON.stringify(reply));
+  };
+  f.state.busyList.push({start: slot.start, end: slot.end});
+  await refused('outside conflict');
+  f.state.busyList = [...outside, {start: slot.end, end: new Date(Date.parse(slot.end) + 60_000).toISOString()}];
+  await refused('buffer');
+  f.state.busyList = outside;
+  for (const [why, change] of [['hours', {hours: {start: 16, end: 18}}], ['notice', {minimumBookingNoticeMinutes: 60 * 24 * 60}], ['closed date', {closedDates: [tue]}]]) {
+    f.store.putSetting('settings', {...settings, ...change});
+    await refused(why);
+  }
+  f.store.putSetting('settings', settings);
+  assert.equal(f.state.updateCount, events, 'Nothing reached the calendar');
+  assert.equal((await retry(f, first.token)).http, 200);
+});
+
+test('a confirmed booking moves within its own day when the calendar reports it', async t => {
+  for (const others of [[], [tue, wed]]) {
+    const f = await live(t, {quiet: true});
+    const first = await take(f, mon);
+    for (const date of others) await take(f, date);
+    const same = await moves(f, first.token, mon);
+    assert.ok(same.candidates.length, 'Own day offered with ' + others.length + ' others: ' + JSON.stringify(same));
+    assert.equal(await openTimes(f, mon), 0, 'Only the booking itself gets its place');
+    for (const extra of [{own: mon}, {heldDays: [mon]}, {idempotencyKey: first.body.idempotencyKey}])
+      assert.equal(await openTimes(f, mon, extra), 0, JSON.stringify(extra));
+    const slot = same.candidates[0];
+    assert.notEqual(Date.parse(slot.start), Date.parse(first.start));
+    const moved = await move(f, first.token, mon, slot);
+    assert.equal(moved.http, 200, JSON.stringify(moved));
+    assert.equal(await openTimes(f, mon), 0);
+    // The same day again, this time interrupted before Google applies it.
+    const next = await unfinished(f, first.token, mon);
+    await f.restart();
+    const done = await retry(f, first.token);
+    assert.equal(done.http, 200, JSON.stringify(done));
+    assert.equal(Date.parse(done.start), Date.parse(next.start));
+  }
+});
+
+test('a fresh move to a full day or week is still refused', async t => {
+  const f = await live(t);
+  const first = await take(f, mon);
+  const second = await take(f, fri);
+  await take(f, tue);
+  assert.deepEqual((await moves(f, first.token, fri)).candidates, [], 'Another booking fills that day');
+  const linked = await take(f, thu, {invite: await linkFor(f)});
+  assert.deepEqual((await moves(f, second.token, wed)).candidates, [], 'The week is full');
+  assert.equal((await move(f, second.token, wed, {start: wed + 'T08:00:00.000Z', end: wed + 'T08:30:00.000Z'})).code, 'slot_unavailable');
+  assert.equal(await cancel(f, linked.token), 200);
 });
 
 test('length, type and default title come from the link, not the request', async t => {

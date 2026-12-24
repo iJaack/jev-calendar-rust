@@ -583,7 +583,7 @@ pub fn score_components(v: &Value) -> Result<Value> {
 
 /// The host civil days a live booking holds. An unfinished move holds both its
 /// old and new day, since either may turn out to be the final one.
-fn booking_days(b: &Value, zone: &str) -> Vec<String> {
+pub(crate) fn booking_days(b: &Value, zone: &str) -> Vec<String> {
     if !["", "pending", "confirmed"].contains(&text(b, "status").as_str()) {
         return vec![];
     }
@@ -657,6 +657,15 @@ pub fn week_plan(v: &Value) -> Result<Vec<Value>> {
             let o = band.min(max_day - on_day).min(remaining).max(0);
             offered[i] = o;
             already += o;
+        }
+    }
+    // The booking being moved or retried already has its place on the days it
+    // holds, however they rank now. That place is for it alone, so it takes
+    // nothing from the days offered above, and closures still apply.
+    let held = array(&v["heldDays"]);
+    for (i, (d, report, ..)) in days.iter().enumerate() {
+        if !closed[i] && held.iter().any(|h| h == d.as_str()) {
+            offered[i] = offered[i].max(report["bandSlots"].as_i64().unwrap_or(0).min(1));
         }
     }
     let mut rows = vec![];
@@ -1552,6 +1561,25 @@ mod tests {
         assert_eq!(offered(&v), vec![0, 1, 1, 0, 0]);
         v["day"] = json!("2026-11-23");
         assert_eq!(offered(&v), vec![1, 0, 1, 0, 0]);
+    }
+
+    #[test]
+    fn a_held_day_keeps_one_place_of_its_own_unless_it_is_closed() {
+        let mut v = base(MON, "ultraHeavy");
+        v["weekBookings"] = json!([
+            booking(TUE, 10.0, "confirmed"),
+            booking(WED, 10.0, "confirmed")
+        ]);
+        assert_eq!(offered(&v), vec![1, 0, 0, 0, 0]);
+        // Full days and a full week still leave the held day its own place,
+        // without taking the last open one from Monday.
+        v["heldDays"] = json!([TUE]);
+        assert_eq!(offered(&v), vec![1, 1, 0, 0, 0]);
+        v["closedDates"] = json!([TUE]);
+        assert_eq!(offered(&v), vec![1, 0, 0, 0, 0]);
+        v["closedDates"] = json!([]);
+        let v = with_events(v, vec![in_person(TUE, 12.0, 13.0, "Client lunch")]);
+        assert_eq!(offered(&v), vec![1, 0, 0, 0, 0]);
     }
 
     #[test]

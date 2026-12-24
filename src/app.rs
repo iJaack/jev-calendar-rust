@@ -552,20 +552,48 @@ impl App {
         let learning = self.learning(&settings, &rules, &zone)?;
         let cutoff = now() + (Self::notice(&settings, &learning) * 60_000.0) as i64;
         let mut preliminary = vec![];
+        // The stored booking being moved or retried, if any, and the time it is
+        // still waiting to have confirmed.
+        let held = match own {
+            Some(key) => self.db.get(key)?,
+            None => Value::Null,
+        };
+        let waiting = if held["status"] == "pending" {
+            Some(&held)
+        } else {
+            Some(&held["pendingChange"]).filter(|change| change["action"] == "reschedule")
+        };
+        let mut kept = vec![];
         for day in &days {
-            let request = json!({"day":day,"busy":busy,"durationMinutes":duration,"bufferMinutes":settings["minimumTravelBufferMinutes"],"hours":settings["hours"],"zone":zone,"source":host["source"],"limit":96,"notBefore":cutoff});
-            let mut slots = if self.closed_day(&settings, day)
-                || inferred && !(1..=5).contains(&s::weekday(day)?)
-            {
-                vec![]
-            } else if inferred {
-                array(&travel::slot_path(&request, &all_events, None)?["candidates"])
-            } else {
-                s::candidates(&request)?
+            let mut request = json!({"day":day,"busy":busy,"durationMinutes":duration,"bufferMinutes":settings["minimumTravelBufferMinutes"],"hours":settings["hours"],"zone":zone,"source":host["source"],"limit":96,"notBefore":cutoff});
+            let open = !(self.closed_day(&settings, day)
+                || inferred && !(1..=5).contains(&s::weekday(day)?));
+            let generate = |request: &Value| -> Result<Vec<Value>> {
+                let mut slots = if !open {
+                    vec![]
+                } else if inferred {
+                    array(&travel::slot_path(request, &all_events, None)?["candidates"])
+                } else {
+                    s::candidates(request)?
+                };
+                slots.retain(|v| epoch(&text(v, "start")).is_some_and(|t| t >= va && t < vb));
+                slots.sort_by_key(|v| epoch(&text(v, "start")));
+                Ok(slots)
             };
-            slots.retain(|v| epoch(&text(v, "start")).is_some_and(|t| t >= va && t < vb));
-            slots.sort_by_key(|v| epoch(&text(v, "start")));
-            preliminary.push(slots);
+            preliminary.push(generate(&request)?);
+            // The calendar may have changed around a held time, so test that
+            // time itself and not only the times now generated.
+            kept.push(match waiting {
+                Some(slot) => {
+                    request["exact"] = json!({"start":slot["start"],"end":slot["end"]});
+                    generate(&request)?.into_iter().find(|v| {
+                        ["start", "end"]
+                            .iter()
+                            .all(|k| epoch(&text(v, k)) == epoch(&text(slot, k)))
+                    })
+                }
+                None => None,
+            });
         }
         let feedback = if let Some(snapshot) = snapshot {
             array(&snapshot["feedback"])
@@ -608,9 +636,17 @@ impl App {
                     closed_dates.push(d);
                 }
             }
-            let input = json!({"closedDates":closed_dates,"day":day,"zone":day_zone,"hours":settings["hours"],"busy":day_busy,"events":day_events,"rules":rules,"learning":learning,"weekBusy":context_busy,"weekEvents":context_events,"weekBookings":bookings,"loadMode":load_mode,"offCalendarLoad":settings["offCalendarLoad"],"candidates":preliminary[index]});
+            let input = json!({"closedDates":closed_dates,"day":day,"zone":day_zone,"hours":settings["hours"],"busy":day_busy,"events":day_events,"rules":rules,"learning":learning,"weekBusy":context_busy,"weekEvents":context_events,"weekBookings":bookings,"loadMode":load_mode,"offCalendarLoad":settings["offCalendarLoad"],"heldDays":w::booking_days(&held, day_zone),"candidates":preliminary[index]});
             let load = w::day(&input)?;
-            let arranged = w::arrange(&input)?;
+            let mut arranged = w::arrange(&input)?;
+            // A held time that still passes is offered even when other times now
+            // rank above it, as long as the day itself still offers any.
+            if let Some(slot) = &kept[index]
+                && !arranged.contains(slot)
+                && w::offered_slots(&input)? > 0
+            {
+                arranged.push(slot.clone());
+            }
             let ranked = w::rank(
                 &json!({"candidates":arranged,"zone":day_zone,"busy":day_busy,"feedback":feedback,"meetingDay":number(&w::types(&load),"meetings")>=60.0||number(&load,"meetings")>=2.0}),
             )?;
