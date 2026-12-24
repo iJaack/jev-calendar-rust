@@ -1112,7 +1112,7 @@ mod tests {
             .iter()
             .map(|r| r["offeredSlots"].as_i64().unwrap())
             .collect();
-        // 2 active bookings, max 3: one slot left, on Monday
+        // 2 active bookings, max 3: one slot left.
         assert_eq!(plan[0]["weekBookings"], 2);
         // Booked days have used their daily cap, so the last weekly place
         // moves to the next free day.
@@ -1502,7 +1502,8 @@ mod tests {
         let mut v = base(MON, "ultraHeavy");
         v["weekBookings"] = json!([booking(MON, 10.0, "confirmed")]);
         let plan = week_plan(&v).unwrap();
-        // All days score 0, ties to earlier: remaining cap = 3-1=2, so Mon and Tue get 1, rest 0.
+        // All days score 0, ties to earlier: remaining cap = 3-1=2. Monday is
+        // booked, so Tue and Wed get 1, rest 0.
         let slots: Vec<i64> = plan
             .iter()
             .map(|r| r["offeredSlots"].as_i64().unwrap())
@@ -1551,5 +1552,60 @@ mod tests {
         assert_eq!(offered(&v), vec![0, 1, 1, 0, 0]);
         v["day"] = json!("2026-11-23");
         assert_eq!(offered(&v), vec![1, 0, 1, 0, 0]);
+    }
+
+    #[test]
+    fn a_stored_unfinished_move_holds_both_days_until_it_settles() {
+        let db = crate::store::Store::open(":memory:", "synthetic-key").unwrap();
+        let slot =
+            |day: &str| json!({"start": ts(day, 10.0), "end": ts(day, 10.5), "bufferMinutes": 10});
+        let mut booked = slot(MON);
+        booked["idempotencyKey"] = json!("moving");
+        db.reserve(&booked, None).unwrap();
+        db.confirm("moving", &json!({"id": "event"})).unwrap();
+        // Weekly places used and offered days, for this week and the next.
+        let weeks = || {
+            [MON, "2026-11-23"].map(|day| {
+                let mut v = base(day, "ultraHeavy");
+                v["weekBookings"] = json!(db.active_bookings(None).unwrap());
+                let used = week_plan(&v).unwrap()[0]["weekBookings"].clone();
+                (used.as_i64().unwrap(), offered(&v))
+            })
+        };
+        let begin = |day: &str| {
+            let mut change = slot(day);
+            change["action"] = json!("reschedule");
+            let revision = db.get("moving").unwrap()["revision"].as_i64().unwrap();
+            db.begin_change("moving", revision, &change).unwrap();
+            change
+        };
+        let on_monday = [(1, vec![0, 1, 1, 0, 0]), (0, vec![1, 1, 1, 0, 0])];
+
+        begin(TUE);
+        assert_eq!(
+            weeks(),
+            [(1, vec![0, 0, 1, 1, 0]), (0, vec![1, 1, 1, 0, 0])]
+        );
+        db.clear_change("moving").unwrap();
+        assert_eq!(weeks(), on_monday);
+
+        begin("2026-11-24");
+        assert_eq!(
+            weeks(),
+            [(1, vec![0, 1, 1, 0, 0]), (1, vec![1, 0, 1, 0, 0])]
+        );
+        db.clear_change("moving").unwrap();
+        assert_eq!(weeks(), on_monday);
+
+        let change = begin("2026-11-24");
+        db.complete_change("moving", &change).unwrap();
+        assert_eq!(
+            weeks(),
+            [(0, vec![1, 1, 1, 0, 0]), (1, vec![1, 0, 1, 0, 0])]
+        );
+
+        db.execute("UPDATE bookings SET pending_change='{'", &[])
+            .unwrap();
+        assert!(db.active_bookings(None).is_err());
     }
 }
