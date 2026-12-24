@@ -67,6 +67,14 @@ impl App {
         request["durationMinutes"] = row["durationMinutes"].clone();
         Ok((request, row["skipCaps"] == 1))
     }
+    /// An invited booking keeps its permission for as long as it exists, so
+    /// expiry and revocation are not looked at here.
+    pub(crate) fn booking_skips_caps(&self, record: &Value) -> Result<bool> {
+        Ok(match record["inviteId"].as_str() {
+            Some(id) => self.db.invite(id)?["skipCaps"] == 1,
+            None => false,
+        })
+    }
     pub(crate) fn invite_view(&self, input: &Value) -> Result<Value> {
         let row = self
             .invite(input)?

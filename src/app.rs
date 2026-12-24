@@ -1310,7 +1310,7 @@ impl App {
                     None,
                     None,
                     12,
-                    false,
+                    self.booking_skips_caps(&record)?,
                 )
                 .await?
             } else {

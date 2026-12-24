@@ -373,3 +373,31 @@ test('a failed booking frees the link and cannot steal it back', async t => {
   assert.deepEqual(rows(f), [['failed', link.id], ['confirmed', link.id]]);
   assert.equal(f.state.creationCount, 1);
 });
+
+const oneAWeek = {mode: 'ultraHeavy', tiers: {ultraHeavy: {maxPerDay: 1, maxPerWeek: 1}}};
+const bearer = {JEV_JAACK_OS_READ_TOKEN: 'synthetic-read-'.padEnd(40, 'r'), JEV_JAACK_OS_WRITE_TOKEN: 'synthetic-write-'.padEnd(40, 'w')};
+const next = {date: '2030-10-09', viewerTimeZone: 'Europe/Rome'};
+
+for (const skipCaps of [true, false]) test(`rescheduling an invited booking ${skipCaps ? 'keeps' : 'never gains'} the past-limits permission`, async t => {
+  const f = await fixture(t, {loadMode: oneAWeek, env: bearer});
+  const link = await createLink(f, {skipCaps});
+  // Tuesday is the lightest day, so both kinds of link can book it.
+  const booked = await json(f, '/api/book', {...(await offer(f, link))(0), idempotencyKey: 'synthetic-reschedule'});
+  assert.equal(booked.status, 201, JSON.stringify(booked));
+  const token = tokenOf(booked.booking);
+  f.store.db.prepare('UPDATE invites SET expires_at=?, revoked_at=?').run(new Date(Date.now() - 1000).toISOString(), new Date().toISOString());
+  const slots = await json(f, '/api/booking/slots', {token, ...next, skipCaps: true, invite: link.token});
+  if (!skipCaps) return assert.deepEqual(slots.candidates, []);
+  assert.ok(slots.candidates.length > 1);
+  const moved = await f.api('/api/booking/change', {token, action: 'reschedule', revision: 0, ...next, ...slots.candidates[0]});
+  assert.equal(moved.status, 200, await moved.clone().text());
+
+  const integration = '/api/integrations/jaack-os/bookings';
+  const read = () => f.api(integration, undefined, {Authorization: 'Bearer ' + bearer.JEV_JAACK_OS_READ_TOKEN}).then(r => r.text());
+  const [record] = JSON.parse(await read()).bookings;
+  assert.deepEqual(Object.keys(record).sort(), ['createdAt', 'end', 'id', 'pendingAction', 'revision', 'source', 'start', 'status']);
+  const owner = await f.api(`${integration}/${record.id}/change`, {action: 'reschedule', revision: 1, ...next, ...slots.candidates.at(-1)}, {Authorization: 'Bearer ' + bearer.JEV_JAACK_OS_WRITE_TOKEN, 'Idempotency-Key': '7f3c2a10-6b4d-4c8e-9a21-5d0f3e8b1c42'});
+  assert.equal(owner.status, 200, await owner.clone().text());
+  const after = await owner.text() + await read();
+  assert.ok(!after.includes(link.id) && !/invite/i.test(after), after);
+});
