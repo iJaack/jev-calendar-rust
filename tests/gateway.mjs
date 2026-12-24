@@ -79,6 +79,6 @@ test('native public gateway keeps private routes, credentials and cross-site mut
  for(const path of ['/assets/public.js','/assets/public.js?v=18','/assets/public.js?v=0000000000000000'])assert.equal((await call(path)).headers['cache-control'],'public, max-age=300');
  assert.equal((await call('/assets/missing.js?v='+version)).headers['cache-control'],'no-store');
  assert.equal((await call('/?v='+version)).headers['cache-control'],'no-store');
- for(let i=0;i<30;i++)assert.equal((await call('/api/availability',{method:'POST',headers:{...h,'CF-Connecting-IP':'synthetic-rate-client'},body:'{}'})).status,200);
+ for(let i=0;i<120;i++)assert.equal((await call('/api/availability',{method:'POST',headers:{...h,'CF-Connecting-IP':'synthetic-rate-client'},body:'{}'})).status,200);
  const limit=await call('/api/availability',{method:'POST',headers:{...h,'CF-Connecting-IP':'synthetic-rate-client'},body:'{}'});assert.equal(limit.status,429);assert.ok(Number(limit.headers['retry-after'])>0);
 });

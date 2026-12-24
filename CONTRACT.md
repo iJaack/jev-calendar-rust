@@ -6,7 +6,7 @@ The authoritative oracle is reference/, identified by evidence/baseline-manifest
 | --- | --- | --- |
 | /, /manage, /privacy, /assets/* | GET, HEAD | Public static files; canonical path containment |
 | /health, /api/config | GET, HEAD | Public bounded status, no account identities or credentials |
-| /api/availability, /api/available-dates | POST | Public JSON, host/origin/header checks and rate limiting |
+| /api/availability, /api/available-dates | POST | Public JSON, host/origin/header checks and rate limiting (120 availability, 5 booking and 60 management requests per client per 15 min, 1 h and 15 min) |
 | /api/book | POST | Public named guest/email, fresh availability, durable reservation and idempotency |
 | /api/booking/view, /api/booking/slots, /api/booking/change | POST | Signed guest capability, expiry, revision and provider reconciliation |
 | /owner | GET, HEAD | Private dashboard; public shortcut redirects to configured private origin |

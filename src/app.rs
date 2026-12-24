@@ -1510,7 +1510,7 @@ async fn public_handler(State(app): State<Arc<App>>, request: Request<Body>) -> 
             } else if path == "/api/book" {
                 ("booking", 5, 3_600_000)
             } else {
-                ("availability", 30, 900_000)
+                ("availability", 120, 900_000)
             };
             let retry = {
                 let mut limits = app
