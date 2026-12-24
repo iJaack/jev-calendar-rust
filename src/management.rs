@@ -344,6 +344,7 @@ impl App {
             v.remove("calendarId");
             v.remove("bookingType");
             v.remove("pendingChange");
+            v.remove("inviteId");
         }
         self.add_booking_type(&mut result, record);
         result["managementUrl"] = crypto::management_urls(

@@ -22,7 +22,7 @@ The authoritative oracle is reference/, identified by evidence/baseline-manifest
 | /api/integrations/jaack-os/bookings/:sourceId | GET, POST | Separate read/write credentials, revision/hash attribution and durable change journal |
 | /api/integrations/jaack-os/booking-changes/:requestId | GET | Private read bearer plus exact source/hash attribution |
 
-State keeps settings, legacy tokens, google_accounts with versions, hashed sessions, bookings with source IDs/revisions/pending changes, booking_slot_outcomes and jaack_os_booking_changes. Legacy columns are added only if absent. No applied schema is dropped or renamed. Settings JSON canonicalizes whole numbers for Node-compatible learning signatures.
+State keeps settings, legacy tokens, google_accounts with versions, hashed sessions, bookings with source IDs/revisions/pending changes, booking_slot_outcomes and jaack_os_booking_changes. Legacy columns are added only if absent. No applied schema is dropped or renamed. Personal links add the `invites` table and the nullable `bookings.invite_id`; earlier releases ignore both and never see a link. Settings JSON canonicalizes whole numbers for Node-compatible learning signatures.
 
 When valid booking types are enabled, creation validates the requested/default type and writable destination, persists its account/calendar, and preserves that destination for later management even after rollback; inactive creation and legacy NULL calendars retain primary-calendar behavior.
 

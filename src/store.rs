@@ -91,7 +91,7 @@ pub fn rows(c: &Connection, sql: &str, p: &[&dyn rusqlite::ToSql]) -> Result<Vec
     Ok(values.collect::<std::result::Result<Vec<_>, _>>()?)
 }
 fn booking(c: &Connection, key: &str) -> Result<Value> {
-    let mut v=rows(c,"SELECT idempotency_key AS idempotencyKey,start,end,buffer_minutes AS bufferMinutes,guest_name AS guestName,guest_email AS guestEmail,status,event_id AS eventId,meet_link AS meetLink,meeting_title AS meetingTitle,google_account_id AS googleAccountId,revision,pending_change AS pendingChange,created_at AS createdAt,booking_type AS bookingType,calendar_id AS calendarId FROM bookings WHERE idempotency_key=?",&[&key])?.into_iter().next().unwrap_or(Value::Null);
+    let mut v=rows(c,"SELECT idempotency_key AS idempotencyKey,start,end,buffer_minutes AS bufferMinutes,guest_name AS guestName,guest_email AS guestEmail,status,event_id AS eventId,meet_link AS meetLink,meeting_title AS meetingTitle,google_account_id AS googleAccountId,revision,pending_change AS pendingChange,created_at AS createdAt,booking_type AS bookingType,calendar_id AS calendarId,invite_id AS inviteId FROM bookings WHERE idempotency_key=?",&[&key])?.into_iter().next().unwrap_or(Value::Null);
     if !v.is_null() {
         v["pendingChange"] = v["pendingChange"]
             .as_str()
@@ -175,7 +175,8 @@ CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY,expires_at TEXT
 CREATE TABLE IF NOT EXISTS google_accounts (id TEXT PRIMARY KEY,token TEXT NOT NULL,version TEXT NOT NULL,connected_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS bookings (idempotency_key TEXT PRIMARY KEY,start TEXT NOT NULL,end TEXT NOT NULL,buffer_minutes INTEGER NOT NULL,guest_name TEXT,guest_email TEXT,status TEXT NOT NULL,event_id TEXT,created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS jaack_os_booking_changes (request_id TEXT PRIMARY KEY,source_id TEXT NOT NULL,request_hash TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('pending','succeeded','uncertain','rejected')),response TEXT,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS booking_slot_outcomes (booking_hash TEXT NOT NULL,start TEXT NOT NULL,outcome TEXT NOT NULL CHECK(outcome='rescheduled'),recorded_at TEXT NOT NULL,PRIMARY KEY(booking_hash,start,outcome));")?;
+CREATE TABLE IF NOT EXISTS booking_slot_outcomes (booking_hash TEXT NOT NULL,start TEXT NOT NULL,outcome TEXT NOT NULL CHECK(outcome='rescheduled'),recorded_at TEXT NOT NULL,PRIMARY KEY(booking_hash,start,outcome));
+CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY,guest_name TEXT NOT NULL,topic TEXT NOT NULL,duration_minutes INTEGER NOT NULL,booking_type TEXT,skip_caps INTEGER NOT NULL,created_at TEXT NOT NULL,expires_at TEXT NOT NULL,revoked_at TEXT,booking_key TEXT);")?;
         let columns = rows(&c, "PRAGMA table_info(bookings)", &[])?;
         for (name, kind) in [
             ("meet_link", "TEXT"),
@@ -186,6 +187,7 @@ CREATE TABLE IF NOT EXISTS booking_slot_outcomes (booking_hash TEXT NOT NULL,sta
             ("revision", "INTEGER NOT NULL DEFAULT 0"),
             ("pending_change", "TEXT"),
             ("source_id", "TEXT"),
+            ("invite_id", "TEXT"),
         ] {
             if !columns.iter().any(|v| v["name"] == name) {
                 c.execute_batch(&format!("ALTER TABLE bookings ADD COLUMN {name} {kind}"))?;
@@ -523,6 +525,44 @@ CREATE TABLE IF NOT EXISTS booking_slot_outcomes (booking_hash TEXT NOT NULL,sta
             )?;
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod invite_storage_tests {
+    use super::*;
+
+    #[test]
+    fn upgrades_add_only_what_the_previous_release_can_ignore() {
+        let dir = std::env::temp_dir().join(format!("jev-invites-{}", random(9)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("previous.sqlite");
+        let path = path.to_str().unwrap();
+        let previous = Connection::open(path).unwrap();
+        previous
+            .execute_batch(
+                "CREATE TABLE bookings (idempotency_key TEXT PRIMARY KEY,start TEXT NOT NULL,end TEXT NOT NULL,buffer_minutes INTEGER NOT NULL,guest_name TEXT,guest_email TEXT,status TEXT NOT NULL,event_id TEXT,created_at TEXT NOT NULL);
+                 INSERT INTO bookings VALUES ('earlier-key','2030-10-07T07:00:00Z','2030-10-07T07:30:00Z',10,'Guest','guest@example.test','confirmed','event','2030-10-01T00:00:00Z');",
+            )
+            .unwrap();
+        let db = Store::open(path, "synthetic-key").unwrap();
+        assert_eq!(db.get("earlier-key").unwrap()["inviteId"], Value::Null);
+        for column in db.query("PRAGMA table_info(bookings)", &[]).unwrap() {
+            if column["name"] == "invite_id" {
+                assert_eq!(column["notnull"], 0);
+                assert_eq!(column["dflt_value"], Value::Null);
+            }
+        }
+        // The previous release names its columns, so the new one stays NULL.
+        previous
+            .execute(
+                "INSERT INTO bookings (idempotency_key,start,end,buffer_minutes,status,created_at) VALUES ('later-key','2030-10-08T07:00:00Z','2030-10-08T07:30:00Z',10,'pending','2030-10-01T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+        assert_eq!(db.get("later-key").unwrap()["inviteId"], Value::Null);
+        Store::open(path, "synthetic-key").unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 
