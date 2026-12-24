@@ -141,7 +141,7 @@ impl App {
             "Keep the original meeting length when rescheduling."
         );
         let duration = (epoch(&end).unwrap_or(0) - epoch(&start).unwrap_or(0)) / 60_000;
-        let fresh=self.availability(&json!({"date":change["date"],"viewerTimeZone":change["viewerTimeZone"],"durationMinutes":duration}),None,None,192,self.booking_skips_caps(record)?).await?;
+        let fresh=self.availability(&json!({"date":change["date"],"viewerTimeZone":change["viewerTimeZone"],"durationMinutes":duration}),None,None,192,self.booking_skips_caps(record)?,Some(&text(record,"idempotencyKey"))).await?;
         ensure!(
             array(&fresh["candidates"])
                 .iter()
@@ -467,7 +467,7 @@ impl App {
                 &zone,
             )?
         };
-        let fresh=self.availability(&json!({"date":date,"viewerTimeZone":zone,"durationMinutes":input["durationMinutes"]}),None,None,192,skip_caps).await?;
+        let fresh=self.availability(&json!({"date":date,"viewerTimeZone":zone,"durationMinutes":input["durationMinutes"]}),None,None,192,skip_caps,(!prior.is_null()).then_some(key.as_str())).await?;
         ensure!(
             array(&fresh["candidates"])
                 .iter()

@@ -288,6 +288,121 @@ test('the month preview and the fresh booking check agree past the limits', asyn
   assert.equal(booked.status, 201, JSON.stringify(booked));
 });
 
+const oneADay = {mode: 'ultraHeavy', tiers: {ultraHeavy: {maxPerDay: 1, maxPerWeek: 3}}};
+// A whole week inside the month preview's 90 days, away from holidays and month ends.
+const [mon, tue, wed, thu, fri] = (() => {
+  const day = new Date(Date.now() + 14 * 86_400_000);
+  const next = () => day.setUTCDate(day.getUTCDate() + 1);
+  const key = offset => new Date(day.getTime() + offset * 86_400_000).toISOString().slice(0, 10);
+  const holiday = /-(01-01|01-06|04-25|05-01|06-02|08-15|10-04|11-01|12-08|12-25|12-26)$/;
+  // Easter Monday is covered by skipping any week that starts in its range.
+  const unsuitable = () => day.getUTCDay() !== 1 || key(0).slice(0, 7) !== key(4).slice(0, 7)
+    || [0, 1, 2, 3, 4].some(n => holiday.test(key(n))) || /-(03-(2|3)|04-([01]|2[0-6]))/.test(key(0));
+  while (unsuitable()) next();
+  return [0, 1, 2, 3, 4].map(key);
+})();
+let attempts = 0;
+async function take(f, date, extra = {}) {
+  const day = await ready(f, '/api/availability', {...rome, date, ...(extra.invite ? {invite: extra.invite} : {})});
+  assert.ok(day.candidates?.length, date + ' has a time ' + JSON.stringify(day));
+  const body = {...rome, ...day.candidates[0], ...guest, date, idempotencyKey: `synthetic-daily-${attempts += 1}`, ...extra};
+  const made = await json(f, '/api/book', body);
+  assert.equal(made.status, 201, JSON.stringify(made));
+  return {body, token: tokenOf(made.booking), start: made.booking.start};
+}
+const openTimes = async (f, date, extra = {}) => (await ready(f, '/api/availability', {...rome, date, ...extra})).candidates.length;
+const openDates = async f => (await ready(f, '/api/available-dates', {...rome, month: mon.slice(0, 7)})).dates.filter(d => d >= mon && d <= fri);
+const move = async (f, token, date, slot) => {
+  const view = await json(f, '/api/booking/view', {token});
+  const reply = await f.api('/api/booking/change', {token, action: 'reschedule', revision: view.revision, date, viewerTimeZone: 'Europe/Rome', start: slot.start, end: slot.end});
+  return {http: reply.status, ...(await reply.json())};
+};
+const cancel = async (f, token) => (await f.api('/api/booking/change', {token, action: 'cancel', revision: 0})).status;
+const moves = (f, token, date, extra = {}) => json(f, '/api/booking/slots', {token, date, viewerTimeZone: 'Europe/Rome', ...extra});
+
+test('a booked day stays full when the hours change, for preview and fresh booking', async t => {
+  const f = await fixture(t, {loadMode: oneADay});
+  const settings = f.store.getSetting('settings');
+  // Offered before the first booking, submitted after it.
+  f.store.putSetting('settings', {...settings, hours: {start: 14, end: 18}});
+  const stale = (await ready(f, '/api/availability', {...rome, date: mon})).candidates[0];
+  f.store.putSetting('settings', settings);
+  const first = await take(f, mon);
+  f.store.putSetting('settings', {...settings, hours: {start: 12, end: 18}});
+  assert.equal(await openTimes(f, mon), 0);
+  assert.deepEqual(await openDates(f), [tue, wed], 'The booked day is gone and two weekly places remain');
+  f.store.putSetting('settings', {...settings, hours: {start: 14, end: 18}});
+  const second = await json(f, '/api/book', {...rome, ...stale, ...guest, date: mon, idempotencyKey: 'synthetic-daily-stale'});
+  assert.equal(second.code, 'slot_unavailable');
+  const link = await createLink(f, {durationMinutes: 30, skipCaps: true});
+  assert.ok(await openTimes(f, mon, {invite: link.token}) > 0, 'A link past the limits still offers the day');
+  await take(f, mon, {invite: link.token});
+  assert.equal(await cancel(f, first.token), 200);
+  assert.equal(await openTimes(f, mon), 0, 'The linked booking still counts');
+});
+
+test('a full week closes, and cancelling frees its day', async t => {
+  const f = await fixture(t, {loadMode: oneADay});
+  await take(f, mon);
+  await take(f, tue);
+  const third = await take(f, wed);
+  assert.deepEqual(await openDates(f), []);
+  assert.equal(await openTimes(f, thu), 0);
+  assert.equal(await cancel(f, third.token), 200);
+  assert.deepEqual(await openDates(f), [wed]);
+  await take(f, wed);
+});
+
+test('an unconfirmed booking holds its day and can still be retried', async t => {
+  const f = await fixture(t, {loadMode: oneADay});
+  const day = await ready(f, '/api/availability', {...rome, date: mon});
+  const body = {...rome, ...day.candidates[0], ...guest, date: mon, idempotencyKey: 'synthetic-daily-pending'};
+  f.state.loseCreate = true;
+  assert.equal((await json(f, '/api/book', body)).status, 503);
+  assert.equal(await openTimes(f, mon), 0);
+  // The event never reached the calendar, so the retry checks the slot again.
+  f.state.events.clear();
+  const retry = await json(f, '/api/book', body);
+  assert.equal(retry.status, 201, JSON.stringify(retry));
+  assert.equal(f.state.creationCount, 2);
+  assert.equal(await openTimes(f, mon), 0);
+});
+
+test('rescheduling discounts only the booking being moved', async t => {
+  const f = await fixture(t, {loadMode: oneADay});
+  const first = await take(f, mon);
+  await take(f, tue);
+  // One weekly place is taken by others, so the move can land on a free day.
+  const other = await moves(f, first.token, wed);
+  assert.ok(other.candidates?.length, JSON.stringify(other));
+  assert.deepEqual((await moves(f, first.token, tue)).candidates, [], 'Another booking fills that day');
+  for (const extra of [{skipCaps: true}, {exclude: tue}, {idempotencyKey: 'synthetic-daily-2'}, {excludeBooking: 'synthetic-daily-2'}])
+    assert.deepEqual((await moves(f, first.token, tue, extra)).candidates, [], JSON.stringify(extra));
+  const link = await createLink(f, {durationMinutes: 30, skipCaps: true});
+  const taken = (await ready(f, '/api/availability', {...rome, date: tue, invite: link.token})).candidates.at(-1);
+  assert.equal((await move(f, first.token, tue, taken)).code, 'slot_unavailable');
+  const moved = await move(f, first.token, wed, other.candidates[0]);
+  assert.equal(moved.http, 200, JSON.stringify(moved));
+  assert.equal(await openTimes(f, wed), 0);
+  // A full week still lets a booking move within its own day.
+  await take(f, mon);
+  const same = await moves(f, first.token, wed);
+  assert.ok(same.candidates.length, JSON.stringify(same));
+  assert.deepEqual((await moves(f, first.token, thu)).candidates, [], 'The week has no fourth place');
+  const again = await move(f, first.token, wed, same.candidates.at(-1));
+  assert.equal(again.http, 200, JSON.stringify(again));
+});
+
+test('rescheduling a link booking keeps its stored permission', async t => {
+  const f = await fixture(t, {loadMode: oneADay});
+  await take(f, mon);
+  const link = await createLink(f, {durationMinutes: 30, skipCaps: true});
+  const invited = await take(f, tue, {invite: link.token});
+  const slots = await moves(f, invited.token, mon);
+  assert.ok(slots.candidates.length);
+  assert.equal((await move(f, invited.token, mon, slots.candidates.at(-1))).http, 200);
+});
+
 test('length, type and default title come from the link, not the request', async t => {
   const f = await fixture(t, {bookingTypes: types, bookingAccounts: true});
   const made = await createLink(f, {bookingType: 'team1'});

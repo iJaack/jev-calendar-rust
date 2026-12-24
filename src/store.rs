@@ -439,10 +439,12 @@ CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY,guest_name TEXT NOT NULL
         }
         self.get(key)
     }
-    pub fn active_bookings(&self) -> Result<Vec<Value>> {
+    /// Bookings that use up load limits. `own` is the stored booking being moved
+    /// or retried, which must not count against itself.
+    pub fn active_bookings(&self, own: Option<&str>) -> Result<Vec<Value>> {
         self.query(
-            "SELECT start,end,status,pending_change AS pendingChange FROM bookings WHERE status IN ('pending','confirmed')",
-            &[],
+            "SELECT start,end,status,pending_change AS pendingChange FROM bookings WHERE status IN ('pending','confirmed') AND idempotency_key IS NOT ?",
+            &[&own],
         )
     }
     pub fn feedback(&self) -> Result<Vec<Value>> {
