@@ -58,7 +58,9 @@ test('all booking CSS and JS asset URLs have matching content digests', () => {
   const styles = document.querySelectorAll('link').map(el => el.getAttribute('href'));
   assert.ok(styles[styles.findIndex(url => url.startsWith('/assets/app.css?')) + 1].startsWith('/assets/book-orari.css?'), 'booking stylesheet follows app.css');
   for (const page of ['manage.html', 'owner.html', 'privacy.html']) {
-    assert.doesNotMatch(readFileSync(new URL('../public/' + page, import.meta.url), 'utf8'), /\/assets\/book-(?:lang\.js|orari\.css)/, 'booking assets remain booking-only');
+    // The guest management page shares the language detection, never the booking styles.
+    const only = page === 'manage.html' ? /\/assets\/book-orari\.css/ : /\/assets\/book-(?:lang\.js|orari\.css)/;
+    assert.doesNotMatch(readFileSync(new URL('../public/' + page, import.meta.url), 'utf8'), only, 'booking assets remain booking-only');
   }
   for (const reference of references) {
     const url = new URL(reference, 'https://book.example.test');
@@ -346,7 +348,7 @@ for (const lang of ['it', 'en']) {
     assert.equal(get('booking-status').textContent, lang === 'it' ? "Sto ricontrollando la disponibilità e creando l'evento…" : 'Rechecking availability and creating your event…');
     await f.event('booking-form', 'submit', { submitter: button });
     assert.equal(f.calls.filter(c => c.path === '/api/book').length, 1);
-    finish({ ok: false, json: async () => ({ error: 'busy' }) }); await pending;
+    finish({ ok: false, json: async () => ({ error: 'Booking conflict: busy', code: 'slot_unavailable' }) }); await pending;
     assert.equal(button.disabled, false); assert.equal(button.textContent, label);
     assertStatusAnnounceable();
     assert.equal(get('booking-status').textContent, lang === 'it' ? "Quell'orario non è più disponibile. Torna indietro e scegline un altro." : 'That time is no longer available. Go back and choose another.');

@@ -588,3 +588,14 @@ for(const holidayFlag of ['off','0','false'])test(`holidays: JEV_HOLIDAYS=${holi
  assert.equal((await putSettings(f,{closedDates:['2030-12-24']})).status,200);
  assert.ok((await slotsOn(f,'2030-12-24')).length);assert.ok((await slotsOn(f,'2030-12-25')).length);
 });
+
+test('guest errors carry a stable code beside the unchanged text',async t=>{
+ const f=await fixture(t,{holidayFlag:''});
+ const failed=async(path,body)=>{const r=await f.api(path,body);assert.equal(r.status,400);return r.json();};
+ assert.deepEqual(await failed('/api/book',{...rome,...christmas,date:'2030-12-25',guestName:'Synthetic Guest',guestEmail:'guest@example.test',idempotencyKey:'synthetic-coded-booking'}),{error:'That slot is no longer available',code:'slot_unavailable'});
+ assert.deepEqual(await failed('/api/booking/view',{token:'synthetic-bad-token'}),{error:'This meeting link is invalid. Open the link from your calendar invitation.',code:'link_invalid'});
+ for(const path of ['/api/booking/slots','/api/booking/change'])assert.equal((await failed(path,{token:'synthetic-bad-token'})).code,'link_invalid',path);
+ f.state.missingCalendar=true;
+ const availability=await failed('/api/availability',{...rome,date:'2030-10-07'});
+ assert.equal(availability.code,'calendar_unavailable');assert.match(availability.error,/every Google calendar/);assert.equal(availability.invalidatePreview,true);
+});

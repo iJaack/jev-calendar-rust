@@ -39,3 +39,5 @@ Availability now intentionally differs from the captured Node oracle: travel rou
 Closed days: `/api/settings` also carries `observeHolidays` (boolean, default true) and `closedDates` (sorted unique `YYYY-MM-DD`, max 366). A PUT that omits either keeps its current value; invalid values return 400. Italian public holidays and closed dates have no candidates in availability, month, booking, reschedule slots or change, judged on the host's civil date. `JEV_HOLIDAYS=off/0/false` disables both.
 
 The public gateway answers HEAD with the matching GET status and headers and no body; it asks the private service with GET.
+
+Guest-facing errors (availability, book, booking view/slots/change, gateway 429 and 502) keep `error` unchanged and add a stable `code` for known causes. Clients must treat a missing or unknown code as a generic failure.

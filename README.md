@@ -77,6 +77,10 @@ Italian public holidays (1 and 6 January, Easter Monday, 25 April, 1 May, 2 June
 
 `/` carries description, Open Graph and Twitter tags that point at `https://book.jaack.me/assets/og.png` (1200x630, content digest in the URL).
 
+## Guest language and error codes
+
+`/` and `/manage` show Italian when the browser's first language is Italian (`?lang=it` or `?lang=en` overrides). Errors a guest can meet keep their English `error` text and add a stable `code` (`src/guest.rs`); the pages translate the code and show a generic message for an unknown one. `public/assets/manage.js` overrides the frozen reference script.
+
 ## Booking types
 
 When a valid `bookingTypes` setting is stored and `JEV_BOOKING_TYPES` is enabled (the default), the public form requires a choice under “What is this for?”. Each type routes new events to its configured Google account and calendar. Public responses expose only ids and labels; the session-protected owner dashboard lists destinations and flags disconnected accounts. Availability still checks every calendar of every connected account. A destination must be connected and its calendar writable (`writer`/`owner`), or `primary`.

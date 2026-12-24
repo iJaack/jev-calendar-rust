@@ -1,5 +1,5 @@
 use crate::{
-    advisory, array, crypto, epoch, hash, iso,
+    advisory, array, crypto, epoch, guest, hash, iso,
     management::InvalidBookingType,
     now, number,
     providers::{self, Calendar, Providers},
@@ -61,8 +61,15 @@ pub struct App {
     pub(crate) demo_state: Mutex<Value>,
     limits: Mutex<HashMap<String, (i64, u32)>>,
 }
+fn error_body(message: &str) -> Value {
+    let mut body = json!({"error":message});
+    if let Some(code) = guest::code(message) {
+        body["code"] = json!(code);
+    }
+    body
+}
 fn error(status: u16, message: &str) -> Response<Body> {
-    response(status, json!({"error":message}))
+    response(status, error_body(message))
 }
 fn response(status: u16, v: Value) -> Response<Body> {
     Response::builder()
@@ -1411,7 +1418,9 @@ async fn private_handler(State(app): State<Arc<App>>, request: Request<Body>) ->
         Ok(r) => r,
         Err(e) => {
             if path == "/api/availability" || path == "/api/available-dates" {
-                response(400, json!({"error":e.to_string(),"invalidatePreview":true}))
+                let mut body = error_body(&e.to_string());
+                body["invalidatePreview"] = json!(true);
+                response(400, body)
             } else {
                 error(400, &e.to_string())
             }

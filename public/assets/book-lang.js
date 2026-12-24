@@ -5,4 +5,7 @@ function detectBookingLanguage(browser, search = '') {
   return first.toLowerCase().startsWith('it') ? 'it' : 'en';
 }
 document.documentElement.lang = detectBookingLanguage(typeof navigator === 'undefined' ? undefined : navigator, location.search);
-document.title = document.documentElement.lang === 'it' ? 'Prenota un incontro con Jaack' : 'Book a meeting with Jaack';
+const bookingTitles = location.pathname === '/manage'
+  ? ['Manage your meeting · Jaack', 'Gestisci il tuo incontro · Jaack']
+  : ['Book a meeting with Jaack', 'Prenota un incontro con Jaack'];
+document.title = bookingTitles[document.documentElement.lang === 'it' ? 1 : 0];
