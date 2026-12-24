@@ -99,6 +99,10 @@ For rollback, set `JEV_BOOKING_TYPES=off`, `0`, or `false` (case-insensitive) an
 
 After deployment authorization, the release sequence is: build and validate, take a consistent backup with `--backup`, run `--set-booking-types` against the **live DB** with the private configuration, verify the stored list with `--show-booking-types`, then restart through the guarded release process. Verify public choices, owner destination/connection status and preview readiness after restart. Retain the backup and previous release. Configuration files containing real destinations stay outside Git.
 
+## Meeting brief
+
+The booking form on the public and personal pages asks "What should we decide?" (required, one line, at most 240 characters, English or Italian). The answer is stored with the booking on the owner's Mac. It is never copied into the Google event or invitation, because guests choose the attendee address and free text there could be used to send unwanted mail, and no public response returns it. Earlier releases ignore the added column, so rollback needs no migration. Past notes and open tasks are added by the morning routine, outside this repository.
+
 ## Personal links
 
 The dashboard makes a link for one named guest: topic, length (30, 45 or 60 minutes), booking type when types are configured, and whether it can go past the load limits. It expires after 14 days, can be revoked, and works for one booking. The token travels in the URL fragment, is signed with its own HMAC domain and is never stored; the dashboard derives it again. The owner API (`/api/invites`) exists only on the private listener.

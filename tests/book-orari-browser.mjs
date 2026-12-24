@@ -150,6 +150,7 @@ export default async (page, { captureScreenshots = true, round5Only = false, pat
     await page.locator('#guest-name').fill('Synthetic Guest');
     await page.locator('#guest-email').fill('nome@example.com');
     await page.locator('#meeting-title').fill('Synthetic meeting');
+    await page.locator('#meeting-brief').fill('Synthetic decision');
     await page.locator('.confirm-button').click();
     await page.locator('#success-step').waitFor();
     check(await page.locator('#success-summary .date-plate').getAttribute('aria-label') === fullDate, `${lang}: confirmation names the full viewer date`);
@@ -390,7 +391,7 @@ export default async (page, { captureScreenshots = true, round5Only = false, pat
   await prepare('en',466,'chiaro'); await details(466);
   const beforeInvalid = bookRequests;
   await page.locator('.confirm-button').click(); check(bookRequests === beforeInvalid, 'native form validation prevents incomplete booking');
-  await page.locator('#guest-name').fill('Alex Rivera'); await page.locator('#guest-email').fill('nome@example.com');
+  await page.locator('#guest-name').fill('Alex Rivera'); await page.locator('#guest-email').fill('nome@example.com'); await page.locator('#meeting-brief').fill('Synthetic decision');
   const namedAction = await page.locator('.confirm-button').innerText();
   const beforePending = bookRequests;
   bookMode = 'pending'; await page.locator('.confirm-button').click();

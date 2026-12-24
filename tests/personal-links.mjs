@@ -179,7 +179,7 @@ test('dashboard selects the link and says so when copying is blocked, and offers
 });
 
 const rome = {viewerTimeZone: 'Europe/Rome', durationMinutes: 30};
-const guest = {guestName: 'Maya', guestEmail: 'maya@example.test'};
+const guest = {guestName: 'Maya', guestEmail: 'maya@example.test', brief: 'Whether to fund the grant'};
 const minutes = slot => (Date.parse(slot.end) - Date.parse(slot.start)) / 60_000;
 const json = async (f, path, body) => { const r = await f.api(path, body); return {status: r.status, ...(await r.json())}; };
 // Without booking types the preview refresh after a booking is asynchronous.
@@ -459,9 +459,10 @@ for (const [lang, heading] of [['en', '<img src=x>Maya, pick a time with Jaack']
     page.get('slots').querySelector('.time-button').click();
     page.get('slots').querySelector('.next-button').click();
     page.get('guest-name').value = 'Maya Edited'; page.get('guest-email').value = 'maya@example.test';
+    page.get('meeting-brief').value = 'Fund it or wait';
     await page.fire(page.get('booking-form'), 'submit');
     const sent = page.calls.find(c => c.path === '/api/book').body;
-    assert.deepEqual([sent.invite, sent.guestName, sent.meetingTitle, sent.durationMinutes, 'bookingType' in sent], ['synthetic', 'Maya Edited', '', 45, false]);
+    assert.deepEqual([sent.invite, sent.guestName, sent.meetingTitle, sent.durationMinutes, 'bookingType' in sent, sent.brief], ['synthetic', 'Maya Edited', '', 45, false, 'Fund it or wait']);
   });
 }
 
@@ -488,6 +489,12 @@ test('a normal visit is unchanged and any change of link reloads the page', asyn
     page.listeners.hashchange(); assert.equal(page.reloads(), 0);
     page.location.hash = '#i=later'; page.listeners.hashchange(); assert.equal(page.reloads(), 1);
   }
+  const asked = await personalPage({hash: ''});
+  asked.get('slots').querySelector('.time-button').click();
+  asked.get('slots').querySelector('.next-button').click();
+  asked.get('meeting-brief').value = 'Fund it or wait';
+  await asked.fire(asked.get('booking-form'), 'submit');
+  assert.equal(asked.calls.find(c => c.path === '/api/book').body.brief, 'Fund it or wait');
   const page = await personalPage();
   for (const hash of ['', '#i=another', '#i=']) { page.location.hash = hash; page.listeners.hashchange(); }
   assert.equal(page.reloads(), 3);

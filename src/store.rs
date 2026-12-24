@@ -91,7 +91,7 @@ pub fn rows(c: &Connection, sql: &str, p: &[&dyn rusqlite::ToSql]) -> Result<Vec
     Ok(values.collect::<std::result::Result<Vec<_>, _>>()?)
 }
 fn booking(c: &Connection, key: &str) -> Result<Value> {
-    let mut v=rows(c,"SELECT idempotency_key AS idempotencyKey,start,end,buffer_minutes AS bufferMinutes,guest_name AS guestName,guest_email AS guestEmail,status,event_id AS eventId,meet_link AS meetLink,meeting_title AS meetingTitle,google_account_id AS googleAccountId,revision,pending_change AS pendingChange,created_at AS createdAt,booking_type AS bookingType,calendar_id AS calendarId,invite_id AS inviteId FROM bookings WHERE idempotency_key=?",&[&key])?.into_iter().next().unwrap_or(Value::Null);
+    let mut v=rows(c,"SELECT idempotency_key AS idempotencyKey,start,end,buffer_minutes AS bufferMinutes,guest_name AS guestName,guest_email AS guestEmail,status,event_id AS eventId,meet_link AS meetLink,meeting_title AS meetingTitle,google_account_id AS googleAccountId,revision,pending_change AS pendingChange,created_at AS createdAt,booking_type AS bookingType,calendar_id AS calendarId,invite_id AS inviteId,brief FROM bookings WHERE idempotency_key=?",&[&key])?.into_iter().next().unwrap_or(Value::Null);
     if !v.is_null() {
         v["pendingChange"] = v["pendingChange"]
             .as_str()
@@ -204,6 +204,7 @@ CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY,guest_name TEXT NOT NULL
             ("pending_change", "TEXT"),
             ("source_id", "TEXT"),
             ("invite_id", "TEXT"),
+            ("brief", "TEXT"),
         ] {
             if !columns.iter().any(|v| v["name"] == name) {
                 c.execute_batch(&format!("ALTER TABLE bookings ADD COLUMN {name} {kind}"))?;
@@ -354,12 +355,12 @@ CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY,guest_name TEXT NOT NULL
                 claim(c, invite, &key)?;
             }
             c.execute(
-                "INSERT INTO bookings (idempotency_key,source_id,start,end,buffer_minutes,guest_name,guest_email,meeting_title,google_account_id,booking_type,calendar_id,invite_id,status,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'pending',?)",
+                "INSERT INTO bookings (idempotency_key,source_id,start,end,buffer_minutes,guest_name,guest_email,meeting_title,google_account_id,booking_type,calendar_id,invite_id,brief,status,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'pending',?)",
                 params![key, hash(&key), text(v, "start"), text(v, "end"),
                     number(v, "bufferMinutes"), v["guestName"].as_str(),
                     v["guestEmail"].as_str(), v["meetingTitle"].as_str(),
                     v["googleAccountId"].as_str(), v["bookingType"].as_str(),
-                    v["calendarId"].as_str(), invite, iso(now())],
+                    v["calendarId"].as_str(), invite, v["brief"].as_str(), iso(now())],
             )?;
             booking(c, &key)
         }))
@@ -609,8 +610,9 @@ mod invite_storage_tests {
             .unwrap();
         let db = Store::open(path, "synthetic-key").unwrap();
         assert_eq!(db.get("earlier-key").unwrap()["inviteId"], Value::Null);
+        assert_eq!(db.get("earlier-key").unwrap()["brief"], Value::Null);
         for column in db.query("PRAGMA table_info(bookings)", &[]).unwrap() {
-            if column["name"] == "invite_id" {
+            if column["name"] == "invite_id" || column["name"] == "brief" {
                 assert_eq!(column["notnull"], 0);
                 assert_eq!(column["dflt_value"], Value::Null);
             }

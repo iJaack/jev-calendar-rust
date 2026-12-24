@@ -41,6 +41,29 @@ fn mutable(record: &Value) -> Result<()> {
     );
     Ok(())
 }
+/// The guest's answer to "What should we decide?". Older public pages never send
+/// it, so absence is accepted here; personal links require it separately.
+fn brief(input: &Value) -> Result<Value> {
+    if input["brief"].is_null() {
+        return Ok(Value::Null);
+    }
+    let value = input["brief"]
+        .as_str()
+        .ok_or_else(|| anyhow!("The answer must be text"))?
+        .trim();
+    ensure!(!value.is_empty(), "Say what we should decide");
+    ensure!(
+        value.chars().count() <= 240,
+        "The answer must be 240 characters or fewer"
+    );
+    ensure!(
+        !value
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')),
+        "The answer must be a single line"
+    );
+    Ok(json!(value))
+}
 impl App {
     pub(crate) async fn event(&self, record: &Value) -> Result<Value> {
         if !self.demo {
@@ -293,6 +316,7 @@ impl App {
         } else {
             title
         };
+        let brief = brief(input)?;
         let types = self.booking_types()?;
         let selected = if let Some(types) = types.as_array() {
             ensure!(
@@ -334,7 +358,7 @@ impl App {
         };
         let links = crypto::management_urls(&self.secret, &self.origin, &key);
         Ok(
-            json!({"start":start,"end":end,"bufferMinutes":self.settings()?["minimumTravelBufferMinutes"],"idempotencyKey":key,"guestName":name,"guestEmail":email,"meetingTitle":title,"managementLinks":links,"googleAccountId":account,"bookingType":booking_type,"calendarId":calendar_id,"providerEventId":format!("jev{}",hash(&key))}),
+            json!({"start":start,"end":end,"bufferMinutes":self.settings()?["minimumTravelBufferMinutes"],"idempotencyKey":key,"guestName":name,"guestEmail":email,"meetingTitle":title,"managementLinks":links,"googleAccountId":account,"bookingType":booking_type,"calendarId":calendar_id,"providerEventId":format!("jev{}",hash(&key)),"brief":brief}),
         )
     }
     fn public_booking(&self, record: &Value) -> Value {
@@ -345,6 +369,8 @@ impl App {
             v.remove("bookingType");
             v.remove("pendingChange");
             v.remove("inviteId");
+            // Owner-only: never echoed back through the public gateway.
+            v.remove("brief");
         }
         self.add_booking_type(&mut result, record);
         result["managementUrl"] = crypto::management_urls(
@@ -394,6 +420,7 @@ impl App {
                 "guestEmail",
                 "meetingTitle",
                 "bookingType",
+                "brief",
             ] {
                 ensure!(
                     text(&prior, field) == text(&v, field),
