@@ -28,6 +28,9 @@ function bookingText(lang, key, values = {}) {
     email: ['Check the email sent to {email}', "Controlla l'email a {email}"],
     demo: ['Demo mode', 'Modalità demo'], demoAvailability: ['Demo availability', 'Disponibilità demo'],
     tomorrow: ['tomorrow', 'domani'], yesterday: ['yesterday', 'ieri'],
+    inviteHeading: ['{name}, pick a time with Jaack', '{name}, scegli quando incontrare Jaack'],
+    inviteMeta: ['{topic} · {minutes} min · Google Meet', '{topic} · {minutes} min · Google Meet'],
+    inviteLoading: ['Opening your link…', 'Sto aprendo il tuo link…'],
   };
   return strings[key][lang === 'it' ? 1 : 0].replace(/\{(\w+)\}/g, (_, name) => values[name] ?? '');
 }
@@ -172,6 +175,11 @@ function populateTimeZones(selected) {
   }
 }
 
+function inviteFromHash() {
+  const fragment = new URLSearchParams(globalThis.location?.hash?.slice(1) ?? '');
+  return fragment.has('i') ? fragment.get('i') : undefined;
+}
+
 const viewerTimeZone = detectedTimeZone();
 const state = {
   durationMinutes: 30,
@@ -188,6 +196,8 @@ const state = {
   monthRequest: 0,
   bookingAttempt: null,
   availabilityCache: new Map(),
+  // Undefined on the public page. Any `i` in the fragment, even empty, is a personal link.
+  invite: inviteFromHash(),
 };
 
 function dayLabel(value) { return new Intl.DateTimeFormat(locale, { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' }).format(new Date(`${value}T12:00:00Z`)); }
@@ -310,7 +320,7 @@ async function loadMonth(preferredDate = null) {
     const month = localDateKey(state.visibleMonth).slice(0, 7);
     const result = await request('/api/available-dates', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ month, durationMinutes: state.durationMinutes, viewerTimeZone: state.viewerTimeZone }),
+      body: JSON.stringify({ month, durationMinutes: state.durationMinutes, viewerTimeZone: state.viewerTimeZone, invite: state.invite }),
     });
     if (requestId !== state.monthRequest) return;
     state.availableDates = new Set(result.dates);
@@ -363,7 +373,7 @@ async function selectDate(date, preserveChoice = false) {
   try {
     const availability = await request('/api/availability', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ date, durationMinutes: state.durationMinutes, viewerTimeZone: state.viewerTimeZone }),
+      body: JSON.stringify({ date, durationMinutes: state.durationMinutes, viewerTimeZone: state.viewerTimeZone, invite: state.invite }),
     });
     if (requestId !== state.availabilityRequest) return;
     const entry = cacheAvailability(key, availability, startedAt);
@@ -526,6 +536,7 @@ $('booking-form').addEventListener('submit', async (event) => {
       guestName: $('guest-name').value,
       guestEmail: $('guest-email').value,
       meetingTitle: $('meeting-title').value,
+      invite: state.invite,
     };
     const selectedType = $('booking-form').querySelector('input[name="bookingType"]:checked');
     if (selectedType) bookingInput.bookingType = selectedType.value;
@@ -559,14 +570,52 @@ $('booking-form').addEventListener('submit', async (event) => {
   }
 });
 
+function showInviteState(message) {
+  document.documentElement.classList.add('invite-pending');
+  $('invite-state').classList.remove('hidden');
+  $('invite-message').textContent = message;
+}
+
+function showPersonalPage(invite) {
+  document.documentElement.classList.remove('invite-pending');
+  $('invite-state').classList.add('hidden');
+  state.durationMinutes = invite.durationMinutes;
+  $('book-title').textContent = t('inviteHeading', { name: invite.guestName });
+  $('book-lede').textContent = t('inviteMeta', { topic: invite.topic, minutes: invite.durationMinutes });
+  $('duration-label').textContent = `${invite.durationMinutes} min`;
+  $('length-choice').classList.add('hidden');
+  $('meeting-title-field').classList.add('hidden');
+  $('guest-name').value = invite.guestName;
+}
+
+async function loadInvite() {
+  showInviteState(t('inviteLoading'));
+  const invite = await request('/api/invite/view', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ invite: state.invite }),
+  });
+  showPersonalPage(invite);
+  await loadMonth();
+}
+
+// The link decides the whole page, so a changed or removed link starts over.
+globalThis.addEventListener?.('hashchange', () => { if (inviteFromHash() !== state.invite) location.reload(); });
+// The skip link would otherwise replace the fragment that carries the personal link.
+document.querySelector('.skip-link')?.addEventListener('click', (event) => {
+  if (state.invite === undefined) return;
+  event.preventDefault();
+  $('scheduler').focus();
+});
+
 populateTimeZones(state.viewerTimeZone);
 updateTimezoneDescription();
 fetch('/api/config').then((response) => response.json()).then((config) => {
-  renderBookingTypes(config.bookingTypes);
+  if (state.invite === undefined) renderBookingTypes(config.bookingTypes);
   if (config.demo) $('demo-note').textContent = t('demo');
   if (config.hostTimezone && !state.availability?.hostTimezone) {
     state.hostTimezone = config.hostTimezone;
     if (state.availability) renderSlots();
   }
 }).catch(() => {});
-loadMonth();
+if (state.invite === undefined) loadMonth();
+else loadInvite();

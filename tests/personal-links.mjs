@@ -401,3 +401,97 @@ for (const skipCaps of [true, false]) test(`rescheduling an invited booking ${sk
   const after = await owner.text() + await read();
   assert.ok(!after.includes(link.id) && !/invite/i.test(after), after);
 });
+
+const view = {guestName: '<img src=x>Maya', topic: 'The {name} budget', durationMinutes: 45, bookingTypeLabel: null, expiresAt: '2031-01-07T12:00:00Z'};
+const offered = {start: '2030-10-08T07:00:00.000Z', end: '2030-10-08T07:45:00.000Z'};
+/** The shipped index page and scripts, run against scripted replies. */
+async function personalPage({hash = '#i=synthetic', lang = 'en', replies = {}} = {}) {
+  const document = testDocument(read('public/index.html'));
+  document.documentElement = document.querySelector('html');
+  document.documentElement.lang = lang;
+  const calls = [], listeners = {};
+  let reloads = 0;
+  const location = {pathname: '/', search: '', hash, reload: () => { reloads += 1; }};
+  const day = {date: '2030-10-08', viewerTimeZone: 'Europe/Rome', hostTimezone: 'Europe/Rome', candidates: [offered], snapshotAgeMs: 0, previewMaxAgeMs: 120_000};
+  const answers = {'/api/config': {body: {bookingTypes: [{id: 'personal', label: 'Personal'}, {id: 'team1', label: 'Team1'}]}},
+    '/api/invite/view': {body: view}, '/api/available-dates': {body: {dates: ['2030-10-08'], firstDateAvailability: day, recommendedDate: null}},
+    '/api/availability': {body: day}, '/api/book': {body: {booking: {meetingTitle: view.topic, start: offered.start}}}, ...replies};
+  const context = vm.createContext({document, location, navigator: {languages: [lang]}, crypto: {randomUUID: () => 'synthetic-attempt-key'},
+    addEventListener: (event, fn) => { listeners[event] = fn; }, performance: {now: () => 0}, setTimeout: () => 1, clearTimeout() {},
+    Intl, Date, URL, URLSearchParams, Map, Set, console,
+    fetch: async (path, options) => {
+      calls.push({path, body: options?.body && JSON.parse(options.body)});
+      const reply = answers[path];
+      if (reply.gate) await reply.gate;
+      if (reply.offline) { reply.offline -= 1; throw new TypeError('Failed to fetch'); }
+      return {ok: !reply.status || reply.status < 400, json: async () => reply.body};
+    },
+  });
+  vm.runInContext(read('public/assets/book-lang.js'), context);
+  document.documentElement.lang = lang;
+  vm.runInContext(read('public/assets/public.js'), context);
+  await settle();
+  const get = id => document.getElementById(id);
+  const fire = async (element, event = 'click') => { for (const fn of element.listeners[event] || []) await fn({target: element, preventDefault() {}}); await settle(); };
+  const hidden = id => get(id).classList.contains('hidden');
+  const pending = () => document.documentElement.classList.contains('invite-pending');
+  return {document, get, fire, calls, hidden, pending, location, listeners, reloads: () => reloads, paths: () => calls.map(c => c.path)};
+}
+
+test('index ships the personal page assets with their digests', () => {
+  const html = read('public/index.html');
+  for (const asset of ['public.js', 'book-lang.js', 'book-orari.css']) assert.ok(html.includes(`/assets/${asset}?v=${digest('public/assets/' + asset)}`), asset);
+});
+
+for (const [lang, heading] of [['en', '<img src=x>Maya, pick a time with Jaack'], ['it', '<img src=x>Maya, scegli quando incontrare Jaack']]) {
+  test(`a personal link shows the guest their own page in ${lang}`, async () => {
+    const page = await personalPage({lang});
+    assert.deepEqual(page.paths().filter(p => p !== '/api/config').slice(0, 2), ['/api/invite/view', '/api/available-dates'], 'The link is read before any availability');
+    assert.ok(!page.pending() && page.hidden('invite-state'));
+    assert.equal(page.get('book-title').textContent, heading);
+    assert.equal(page.get('book-title').querySelectorAll('img').length, 0);
+    assert.equal(page.get('book-lede').textContent, 'The {name} budget · 45 min · Google Meet');
+    assert.equal(page.get('duration-label').textContent, '45 min');
+    assert.equal(page.get('guest-name').value, view.guestName);
+    assert.ok(page.hidden('length-choice') && page.hidden('meeting-title-field'));
+    assert.equal(page.get('booking-type-options').children.length, 0);
+    for (const sent of page.calls.filter(c => c.path.startsWith('/api/avail'))) assert.deepEqual([sent.body.invite, sent.body.durationMinutes], ['synthetic', 45]);
+    page.get('slots').querySelector('.time-button').click();
+    page.get('slots').querySelector('.next-button').click();
+    page.get('guest-name').value = 'Maya Edited'; page.get('guest-email').value = 'maya@example.test';
+    await page.fire(page.get('booking-form'), 'submit');
+    const sent = page.calls.find(c => c.path === '/api/book').body;
+    assert.deepEqual([sent.invite, sent.guestName, sent.meetingTitle, sent.durationMinutes, 'bookingType' in sent], ['synthetic', 'Maya Edited', '', 45, false]);
+  });
+}
+
+test('the public calendar never shows while a personal link is loading', async () => {
+  let release;
+  const page = await personalPage({replies: {'/api/invite/view': {body: view, gate: new Promise(r => { release = r; })}}});
+  assert.ok(page.pending() && !page.hidden('invite-state'));
+  assert.equal(page.get('invite-message').textContent, 'Opening your link…');
+  assert.deepEqual(page.paths().filter(p => p !== '/api/config'), ['/api/invite/view']);
+  assert.match(read('public/assets/book-orari.css'), /\.invite-pending \.jk-chs \{ display: none; \}/);
+  release(); await settle();
+  assert.ok(!page.pending());
+});
+
+test('a normal visit is unchanged and any change of link reloads the page', async () => {
+  for (const hash of ['', '#scheduler']) {
+    const page = await personalPage({hash});
+    assert.ok(!page.pending() && page.hidden('invite-state'));
+    assert.ok(!page.paths().includes('/api/invite/view'));
+    assert.equal(page.get('book-title').querySelectorAll('.lang-en').length, 1);
+    assert.ok(!page.hidden('length-choice'));
+    assert.equal(page.get('booking-type-options').querySelectorAll('input').length, 2);
+    for (const sent of page.calls.filter(c => c.path.startsWith('/api/avail'))) assert.ok(!('invite' in sent.body));
+    page.listeners.hashchange(); assert.equal(page.reloads(), 0);
+    page.location.hash = '#i=later'; page.listeners.hashchange(); assert.equal(page.reloads(), 1);
+  }
+  const page = await personalPage();
+  for (const hash of ['', '#i=another', '#i=']) { page.location.hash = hash; page.listeners.hashchange(); }
+  assert.equal(page.reloads(), 3);
+  let prevented = false;
+  for (const fn of page.document.querySelector('.skip-link').listeners.click) fn({preventDefault: () => { prevented = true; }});
+  assert.ok(prevented, 'Skipping to the booking keeps the link in the address');
+});

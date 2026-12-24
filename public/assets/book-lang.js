@@ -9,3 +9,5 @@ const bookingTitles = location.pathname === '/manage'
   ? ['Manage your meeting · Jaack', 'Gestisci il tuo incontro · Jaack']
   : ['Book a meeting with Jaack', 'Prenota un incontro con Jaack'];
 document.title = bookingTitles[document.documentElement.lang === 'it' ? 1 : 0];
+// A personal link hides the public calendar before the first paint.
+if (location.pathname === '/' && new URLSearchParams(String(location.hash || '').slice(1)).has('i')) document.documentElement.className += ' invite-pending';
