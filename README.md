@@ -105,6 +105,8 @@ The booking form on the public and personal pages asks "What should we decide?" 
 
 The private dashboard lists up to 100 upcoming meetings (time, guest, topic and answer) from the owner-only `GET /api/meetings`. It reads the stored booking, so a time changed directly in Google Calendar shows there only after the booking is next opened.
 
+The morning routine reads the answer from the JAACK OS bookings API by adding `include=brief` to the list or single read. Without it, responses are unchanged.
+
 ## Personal links
 
 The dashboard makes a link for one named guest: topic, length (30, 45 or 60 minutes), booking type when types are configured, and whether it can go past the load limits. It expires after 14 days, can be revoked, and works for one booking. The token travels in the URL fragment, is signed with its own HMAC domain and is never stored; the dashboard derives it again. The owner API (`/api/invites`) exists only on the private listener.

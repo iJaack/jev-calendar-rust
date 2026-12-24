@@ -150,3 +150,34 @@ test('dashboard says when nothing is coming up or the list cannot load', async (
   const failed = await dashboard({ok: false, json: async () => ({error: 'Owner sign-in required'})});
   assert.equal(failed('meeting-status').textContent, 'Owner sign-in required');
 });
+
+test('the JAACK OS bookings reads carry the answer only when asked', async t => {
+  const read = 'synthetic-read-'.padEnd(40, 'r'), write = 'synthetic-write-'.padEnd(40, 'w');
+  const f = await fixture(t, {env: {JEV_JAACK_OS_READ_TOKEN: read, JEV_JAACK_OS_WRITE_TOKEN: write}});
+  const request = {...(await offer(f)), brief: answer};
+  assert.equal((await json(f, '/api/book', request)).status, 201);
+  const api = '/api/integrations/jaack-os/bookings';
+  const get = async (path, token = read) => { const r = await f.api(path, undefined, {Authorization: 'Bearer ' + token}); return {status: r.status, text: await r.text()}; };
+  const plain = (await get(api)).text;
+  const [record] = JSON.parse(plain).bookings;
+  // The exact bytes clients received before this field existed.
+  const fields = ['id', 'source', 'start', 'end', 'status', 'revision', 'pendingAction', 'createdAt'];
+  assert.deepEqual(Object.keys(record), fields);
+  assert.equal(plain, JSON.stringify({bookings: [record], hasMore: false, limit: 50, offset: 0}));
+  const one = (await get(`${api}/${record.id}`)).text;
+  assert.equal(one, JSON.stringify({booking: record}));
+  for (const query of ['include=', 'include=all', 'include=briefs', 'include=Brief', 'brief=1']) {
+    assert.equal((await get(`${api}?${query}`)).text, plain, query);
+    assert.equal((await get(`${api}/${record.id}?${query}`)).text, one, query);
+  }
+  assert.deepEqual(JSON.parse((await get(`${api}?include=brief`)).text).bookings, [{...record, brief: answer}]);
+  assert.deepEqual(JSON.parse((await get(`${api}/${record.id}?include=brief`)).text).booking, {...record, brief: answer});
+  for (const token of ['', write, 'x'.repeat(40)]) {
+    const refused = await get(`${api}?include=brief`, token);
+    assert.equal(refused.status, 401);
+    assert.ok(!refused.text.includes(answer));
+  }
+  const changed = await f.api(`${api}/${record.id}/change?include=brief`, {action: 'cancel', revision: 0}, {Authorization: 'Bearer ' + write, 'Idempotency-Key': '7f3c2a10-6b4d-4c8e-9a21-5d0f3e8b1c42'});
+  assert.equal(changed.status, 200, await changed.clone().text());
+  assert.ok(!(await changed.text()).includes('brief'));
+});

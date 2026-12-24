@@ -283,14 +283,23 @@ CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY,guest_name TEXT NOT NULL
     pub fn owner(v: &Value) -> Value {
         json!({"id":hash(&text(v,"idempotencyKey")),"source":"jev-calendar","start":v["start"],"end":v["end"],"status":v["status"],"revision":v["revision"],"pendingAction":v["pendingChange"]["action"],"createdAt":v["createdAt"]})
     }
-    pub fn list_owner(&self, limit: i64, offset: i64) -> Result<Value> {
+    /// The integration view of a booking. The answer appears only when asked for,
+    /// so the default response stays as it was.
+    pub fn owner_read(v: &Value, include_brief: bool) -> Value {
+        let mut result = Self::owner(v);
+        if include_brief {
+            result["brief"] = v["brief"].clone();
+        }
+        result
+    }
+    pub fn list_owner(&self, limit: i64, offset: i64, include_brief: bool) -> Result<Value> {
         let r=self.query("SELECT idempotency_key FROM bookings ORDER BY created_at DESC,idempotency_key DESC LIMIT ? OFFSET ?",&[&(limit+1),&offset])?;
         let values: Vec<_> = r
             .iter()
             .take(limit as usize)
             .map(|v| {
                 self.get(&text(v, "idempotency_key"))
-                    .map(|r| Self::owner(&r))
+                    .map(|r| Self::owner_read(&r, include_brief))
             })
             .collect::<Result<_>>()?;
         Ok(
