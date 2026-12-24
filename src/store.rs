@@ -140,6 +140,21 @@ fn check_slot(c: &Connection, v: &Value, exclude: &str) -> Result<()> {
     }
     Ok(())
 }
+/// Gives a link to one booking, or says why it cannot take this one. Runs inside
+/// the reservation transaction, so a refusal leaves nothing behind.
+fn claim(c: &Connection, invite: &str, key: &str) -> Result<()> {
+    let claimed = c.execute(
+        "UPDATE invites SET booking_key=?2 WHERE id=?1 AND revoked_at IS NULL AND expires_at>?3 AND NOT EXISTS(SELECT 1 FROM bookings WHERE idempotency_key=invites.booking_key AND status IN ('pending','confirmed'))",
+        params![invite, key, iso(now())],
+    )?;
+    if claimed == 1 {
+        return Ok(());
+    }
+    if let Some(row) = rows(c, &format!("{INVITE} WHERE id=?"), &[&invite])?.first() {
+        crate::invites::usable(row)?;
+    }
+    Err(anyhow!("This personal link is invalid."))
+}
 fn outcome(c: &Connection, key: &str, start: &str) -> Result<()> {
     c.execute(
         "INSERT OR IGNORE INTO booking_slot_outcomes VALUES (?,?,?,?)",
@@ -314,21 +329,37 @@ CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY,guest_name TEXT NOT NULL
     pub fn assert_free(&self, v: &Value, exclude: &str) -> Result<()> {
         self.with(|c| check_slot(c, v, exclude))
     }
-    pub fn reserve(&self, v: &Value) -> Result<Value> {
+    /// Stores a new attempt, or reopens a failed one, as pending. A personal link
+    /// is claimed in the same transaction.
+    pub fn reserve(&self, v: &Value, invite: Option<&str>) -> Result<Value> {
         let key = text(v, "idempotencyKey");
         self.with(|c| transaction(c, |c| {
             let prior = booking(c, &key)?;
             if !prior.is_null() {
-                return Ok(prior);
+                if prior["status"] != "failed" {
+                    return Ok(prior);
+                }
+                check_slot(c, v, &key)?;
+                if let Some(invite) = invite {
+                    claim(c, invite, &key)?;
+                }
+                c.execute(
+                    "UPDATE bookings SET status='pending' WHERE idempotency_key=?",
+                    [&key],
+                )?;
+                return booking(c, &key);
             }
             check_slot(c, v, "")?;
+            if let Some(invite) = invite {
+                claim(c, invite, &key)?;
+            }
             c.execute(
-                "INSERT INTO bookings (idempotency_key,source_id,start,end,buffer_minutes,guest_name,guest_email,meeting_title,google_account_id,booking_type,calendar_id,status,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,'pending',?)",
+                "INSERT INTO bookings (idempotency_key,source_id,start,end,buffer_minutes,guest_name,guest_email,meeting_title,google_account_id,booking_type,calendar_id,invite_id,status,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'pending',?)",
                 params![key, hash(&key), text(v, "start"), text(v, "end"),
                     number(v, "bufferMinutes"), v["guestName"].as_str(),
                     v["guestEmail"].as_str(), v["meetingTitle"].as_str(),
                     v["googleAccountId"].as_str(), v["bookingType"].as_str(),
-                    v["calendarId"].as_str(), iso(now())],
+                    v["calendarId"].as_str(), invite, iso(now())],
             )?;
             booking(c, &key)
         }))
@@ -594,6 +625,52 @@ mod invite_storage_tests {
         assert_eq!(db.get("later-key").unwrap()["inviteId"], Value::Null);
         Store::open(path, "synthetic-key").unwrap();
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_link_holds_one_live_booking_and_a_refused_claim_leaves_nothing() {
+        let db = Store::open(":memory:", "synthetic-key").unwrap();
+        let later = iso(now() + 86_400_000);
+        db.insert_invite(&json!({"id":"link","guestName":"Guest","topic":"Topic","durationMinutes":30,"skipCaps":false,"createdAt":iso(now()),"expiresAt":later})).unwrap();
+        let attempt = |key: &str, hour: u32| json!({"idempotencyKey":key,"start":format!("2030-10-07T{hour:02}:00:00Z"),"end":format!("2030-10-07T{hour:02}:30:00Z"),"bufferMinutes":10});
+        let count = || db.query("SELECT COUNT(*) AS n FROM bookings", &[]).unwrap()[0]["n"].clone();
+        assert_eq!(
+            db.reserve(&attempt("first", 7), Some("link")).unwrap()["inviteId"],
+            "link"
+        );
+        let refused = db.reserve(&attempt("second", 9), Some("link")).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "This personal link has already been used."
+        );
+        assert_eq!(count(), 1);
+        db.execute(
+            "UPDATE bookings SET status='failed' WHERE idempotency_key='first'",
+            &[],
+        )
+        .unwrap();
+        db.reserve(&attempt("second", 9), Some("link")).unwrap();
+        // The failed attempt cannot take back a link another booking now holds.
+        assert!(db.reserve(&attempt("first", 7), Some("link")).is_err());
+        assert_eq!(db.get("first").unwrap()["status"], "failed");
+        db.execute(
+            "UPDATE bookings SET status='cancelled' WHERE idempotency_key='second'",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            db.reserve(&attempt("first", 7), Some("link")).unwrap()["status"],
+            "pending"
+        );
+        db.execute(
+            "UPDATE bookings SET status='cancelled' WHERE idempotency_key='first'",
+            &[],
+        )
+        .unwrap();
+        assert!(db.revoke_invite("link").unwrap());
+        assert!(db.reserve(&attempt("third", 11), Some("link")).is_err());
+        assert!(db.reserve(&attempt("third", 11), Some("unknown")).is_err());
+        assert_eq!(count(), 2);
     }
 }
 

@@ -286,3 +286,90 @@ test('length, type and default title come from the link, not the request', async
   assert.ok(!JSON.stringify(result).includes(made.id));
   assert.deepEqual([...f.state.eventDestinations.values()].map(d => d.calendar), ['team-work@group.example.test']);
 });
+
+async function offer(f, link, date = '2030-10-08') {
+  const day = await json(f, '/api/availability', {...rome, date, invite: link.token});
+  assert.equal(day.status, 200, JSON.stringify(day));
+  return slot => ({...rome, ...day.candidates.at(slot), ...guest, date, invite: link.token});
+}
+const rows = f => f.store.db.prepare('SELECT status, invite_id FROM bookings ORDER BY created_at').all().map(r => [r.status, r.invite_id]);
+const tokenOf = booking => new URLSearchParams(new URL(booking.managementUrl).hash.slice(1)).get('token');
+
+test('two guests on one link: exactly one booking, one event and no leftover', async t => {
+  const f = await fixture(t);
+  const link = await createLink(f);
+  const request = await offer(f, link);
+  const replies = await Promise.all([[0, 'synthetic-race-one'], [-1, 'synthetic-race-two']].map(([slot, idempotencyKey]) => json(f, '/api/book', {...request(slot), idempotencyKey})));
+  assert.deepEqual(replies.map(r => r.status).sort(), [201, 400]);
+  assert.equal(replies.find(r => r.status === 400).code, 'invite_used');
+  assert.deepEqual(rows(f), [['confirmed', link.id]]);
+  assert.equal(f.state.creationCount, 1);
+  assert.equal((await json(f, '/api/invite/view', {invite: link.token})).code, 'invite_used');
+  assert.equal((await json(f, '/api/availability', {...rome, date: '2030-10-09', invite: link.token})).code, 'invite_used');
+  assert.equal((await listed(f))[0].state, 'used');
+  assert.ok(!JSON.stringify(replies).includes(link.id), 'The link id is never returned');
+});
+
+test('replaying a booking works after the link expires or is revoked, and only as the same request', async t => {
+  const f = await fixture(t);
+  const link = await createLink(f), other = await createLink(f);
+  const body = {...(await offer(f, link))(0), idempotencyKey: 'synthetic-replay-confirmed'};
+  const booked = await json(f, '/api/book', body);
+  assert.equal(booked.status, 201, JSON.stringify(booked));
+  for (const change of ['used by itself', 'expired', 'revoked']) {
+    if (change === 'expired') f.store.db.prepare('UPDATE invites SET expires_at=? WHERE id=?').run(new Date(Date.now() - 1000).toISOString(), link.id);
+    if (change === 'revoked') await call(f, 'DELETE', {id: link.id});
+    const replay = await json(f, '/api/book', body);
+    assert.deepEqual([replay.status, replay.booking?.meetingTitle], [200, 'The grant budget'], change);
+  }
+  for (const invite of [other.token, undefined]) {
+    const mismatch = await json(f, '/api/book', {...body, invite, meetingTitle: 'The grant budget', durationMinutes: 45});
+    assert.equal(mismatch.code, 'request_reused', String(Boolean(invite)));
+  }
+  assert.equal(f.state.creationCount, 1);
+  assert.equal((await json(f, '/api/invite/view', {invite: other.token})).status, 200, 'A refused replay claims nothing');
+});
+
+test('a pending booking replays after the link is revoked without a second event', async t => {
+  const f = await fixture(t);
+  const link = await createLink(f);
+  const body = {...(await offer(f, link))(0), idempotencyKey: 'synthetic-replay-pending'};
+  f.state.loseCreate = true;
+  assert.equal((await json(f, '/api/book', body)).status, 503);
+  assert.equal((await json(f, '/api/invite/view', {invite: link.token})).code, 'invite_used');
+  await call(f, 'DELETE', {id: link.id});
+  const replay = await json(f, '/api/book', body);
+  assert.equal(replay.status, 200, JSON.stringify(replay));
+  assert.equal(f.state.creationCount, 1);
+  assert.deepEqual(rows(f), [['confirmed', link.id]]);
+});
+
+test('a cancelled booking frees the link until it expires', async t => {
+  const f = await fixture(t);
+  const link = await createLink(f);
+  const request = await offer(f, link);
+  const first = await json(f, '/api/book', {...request(0), idempotencyKey: 'synthetic-cancel-first'});
+  const cancelled = await f.api('/api/booking/change', {token: tokenOf(first.booking), action: 'cancel', revision: 0});
+  assert.equal(cancelled.status, 200, await cancelled.clone().text());
+  assert.equal((await json(f, '/api/invite/view', {invite: link.token})).status, 200);
+  assert.equal((await json(f, '/api/book', {...(await offer(f, link))(-1), idempotencyKey: 'synthetic-cancel-second'})).status, 201);
+  assert.deepEqual(rows(f), [['cancelled', link.id], ['confirmed', link.id]]);
+});
+
+test('a failed booking frees the link and cannot steal it back', async t => {
+  const f = await fixture(t);
+  const link = await createLink(f);
+  const request = await offer(f, link);
+  const first = {...request(0), idempotencyKey: 'synthetic-failed-first'};
+  f.state.rejectCreate = true;
+  assert.equal((await json(f, '/api/book', first)).code, 'creation_unconfirmed');
+  assert.deepEqual(rows(f), [['failed', link.id]]);
+  assert.equal((await json(f, '/api/invite/view', {invite: link.token})).status, 200);
+  f.state.rejectCreate = true;
+  assert.equal((await json(f, '/api/book', first)).code, 'creation_unconfirmed', 'The same attempt can be retried');
+  assert.equal((await json(f, '/api/book', {...request(-1), idempotencyKey: 'synthetic-failed-second'})).status, 201);
+  const stolen = await json(f, '/api/book', first);
+  assert.deepEqual([stolen.status, stolen.code], [400, 'invite_used']);
+  assert.deepEqual(rows(f), [['failed', link.id], ['confirmed', link.id]]);
+  assert.equal(f.state.creationCount, 1);
+});

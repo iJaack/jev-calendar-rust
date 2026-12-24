@@ -35,7 +35,7 @@ fn state(row: &Value) -> &'static str {
 }
 
 /// Refuses any link that cannot take a new booking.
-fn usable(row: &Value) -> Result<()> {
+pub(crate) fn usable(row: &Value) -> Result<()> {
     match state(row) {
         "active" => Ok(()),
         "used" => Err(anyhow!("This personal link has already been used.")),

@@ -379,6 +379,11 @@ impl App {
         let v = self.normalize_booking(input, &prior)?;
         if !prior.is_null() {
             ensure!(
+                text(&prior, "inviteId")
+                    == invite.as_ref().map_or_else(String::new, |i| text(i, "id")),
+                "Booking request key already used for a different request"
+            );
+            ensure!(
                 prior["status"] != "cancelled",
                 "This booking was cancelled. Start a new booking instead."
             );
@@ -448,14 +453,8 @@ impl App {
                 .any(|slot| slot["start"] == v["start"] && slot["end"] == v["end"]),
             "That slot is no longer available"
         );
-        let mut reserved = self.db.reserve(&v)?;
-        if reserved["status"] == "failed" {
-            self.db.assert_free(&v, &key)?;
-            self.db.execute(
-                "UPDATE bookings SET status='pending' WHERE idempotency_key=?",
-                &[&key],
-            )?;
-        }
+        let invite_id = invite.as_ref().map(|i| text(i, "id"));
+        let mut reserved = self.db.reserve(&v, invite_id.as_deref())?;
         self.db.execute(
             "UPDATE bookings SET event_id=? WHERE idempotency_key=?",
             &[&text(&v, "providerEventId"), &key],
