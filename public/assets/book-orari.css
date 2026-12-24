@@ -64,3 +64,11 @@
   .booking-page .jk-page { padding-left: max(20px, env(safe-area-inset-left)); padding-right: max(20px, env(safe-area-inset-right)); }
   .calendar-grid button { min-width: 44px; }
 }
+/* Personal links: nothing of the public page shows until the link has answered. */
+.invite-pending .jk-chs { display: none; }
+.invite-state { display: grid; justify-items: start; gap: var(--jk-s3); padding: var(--jk-s6) 0; min-height: 40dvh; align-content: start; }
+.invite-state.hidden { display: none; }
+.invite-state p { margin: 0; max-width: 36rem; color: var(--jk-ink); font-size: var(--jk-fs-lede); line-height: 1.45; }
+#book-title, #book-lede { overflow-wrap: anywhere; }
+.invite-state a { display: inline-flex; align-items: center; min-height: 44px; }
+.invite-state a.hidden { display: none; }

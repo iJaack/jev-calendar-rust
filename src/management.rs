@@ -141,7 +141,7 @@ impl App {
             "Keep the original meeting length when rescheduling."
         );
         let duration = (epoch(&end).unwrap_or(0) - epoch(&start).unwrap_or(0)) / 60_000;
-        let fresh=self.availability(&json!({"date":change["date"],"viewerTimeZone":change["viewerTimeZone"],"durationMinutes":duration}),None,None,192).await?;
+        let fresh=self.availability(&json!({"date":change["date"],"viewerTimeZone":change["viewerTimeZone"],"durationMinutes":duration}),None,None,192,self.booking_skips_caps(record)?,Some(&text(record,"idempotencyKey"))).await?;
         ensure!(
             array(&fresh["candidates"])
                 .iter()
@@ -294,7 +294,10 @@ impl App {
             title
         };
         let types = self.booking_types()?;
-        let selected = if let Some(types) = types.as_array() {
+        // A pending or confirmed booking already has its destination, so a retry
+        // does not depend on what is configured today.
+        let stored = matches!(prior["status"].as_str(), Some("pending" | "confirmed"));
+        let selected = if let Some(types) = types.as_array().filter(|_| !stored) {
             ensure!(
                 input["bookingType"].is_null() || input["bookingType"].is_string(),
                 InvalidBookingType("Booking type must be text")
@@ -313,7 +316,25 @@ impl App {
             Value::Null
         };
         // A retry retains its persisted destination even after configuration changes.
-        let booking_type = if types.is_null() {
+        let asked = &input["bookingType"];
+        let booking_type = if stored {
+            // Naming another type is a different request. Disabled types have
+            // always ignored the field for bookings stored without one.
+            if asked.is_null() || (types.is_null() && prior["bookingType"].is_null()) {
+                prior["bookingType"].clone()
+            } else {
+                ensure!(
+                    asked.is_string(),
+                    InvalidBookingType("Booking type must be text")
+                );
+                ensure!(
+                    *asked == prior["bookingType"]
+                        || array(&types).iter().any(|entry| entry["id"] == *asked),
+                    InvalidBookingType("Unknown booking type")
+                );
+                asked.clone()
+            }
+        } else if types.is_null() {
             prior["bookingType"].clone()
         } else {
             selected["id"].clone()
@@ -323,7 +344,7 @@ impl App {
         } else {
             prior["calendarId"].clone()
         };
-        let account = if !prior["googleAccountId"].is_null() {
+        let account = if stored || !prior["googleAccountId"].is_null() {
             prior["googleAccountId"].clone()
         } else if !selected.is_null() {
             selected["accountId"].clone()
@@ -344,6 +365,7 @@ impl App {
             v.remove("calendarId");
             v.remove("bookingType");
             v.remove("pendingChange");
+            v.remove("inviteId");
         }
         self.add_booking_type(&mut result, record);
         result["managementUrl"] = crypto::management_urls(
@@ -366,8 +388,22 @@ impl App {
     pub(crate) async fn book(&self, input: &Value) -> Result<(u16, Value)> {
         let key = text(input, "idempotencyKey");
         let prior = self.db.get(&key)?;
+        let invite = self.invite(input)?;
+        let invited;
+        let (input, skip_caps) = match &invite {
+            Some(row) => {
+                invited = self.invited_booking(row, input, &prior)?;
+                (&invited, row["skipCaps"] == 1)
+            }
+            None => (input, false),
+        };
         let v = self.normalize_booking(input, &prior)?;
         if !prior.is_null() {
+            ensure!(
+                text(&prior, "inviteId")
+                    == invite.as_ref().map_or_else(String::new, |i| text(i, "id")),
+                "Booking request key already used for a different request"
+            );
             ensure!(
                 prior["status"] != "cancelled",
                 "This booking was cancelled. Start a new booking instead."
@@ -431,21 +467,15 @@ impl App {
                 &zone,
             )?
         };
-        let fresh=self.availability(&json!({"date":date,"viewerTimeZone":zone,"durationMinutes":input["durationMinutes"]}),None,None,192).await?;
+        let fresh=self.availability(&json!({"date":date,"viewerTimeZone":zone,"durationMinutes":input["durationMinutes"]}),None,None,192,skip_caps,(!prior.is_null()).then_some(key.as_str())).await?;
         ensure!(
             array(&fresh["candidates"])
                 .iter()
                 .any(|slot| slot["start"] == v["start"] && slot["end"] == v["end"]),
             "That slot is no longer available"
         );
-        let mut reserved = self.db.reserve(&v)?;
-        if reserved["status"] == "failed" {
-            self.db.assert_free(&v, &key)?;
-            self.db.execute(
-                "UPDATE bookings SET status='pending' WHERE idempotency_key=?",
-                &[&key],
-            )?;
-        }
+        let invite_id = invite.as_ref().map(|i| text(i, "id"));
+        let mut reserved = self.db.reserve(&v, invite_id.as_deref())?;
         self.db.execute(
             "UPDATE bookings SET event_id=? WHERE idempotency_key=?",
             &[&text(&v, "providerEventId"), &key],

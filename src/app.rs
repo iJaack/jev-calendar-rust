@@ -346,9 +346,11 @@ impl App {
         snapshot["previewMaxAgeMs"] = json!(self.preview_max_age_ms());
         Ok(snapshot)
     }
-    async fn preview_availability(&self, input: &Value) -> Result<Value> {
+    async fn preview_availability(&self, input: &Value, skip_caps: bool) -> Result<Value> {
         if self.demo {
-            return self.availability(input, None, None, 12).await;
+            return self
+                .availability(input, None, None, 12, skip_caps, None)
+                .await;
         }
         let settings = self.settings()?;
         let viewer = if s::valid_zone(&text(input, "viewerTimeZone")) {
@@ -361,11 +363,15 @@ impl App {
         if !day.is_empty() {
             let today = s::date(now(), &viewer)?;
             if day < today || day > s::shift(&today, 90)? {
-                return self.availability(input, None, None, 12).await;
+                return self
+                    .availability(input, None, None, 12, skip_caps, None)
+                    .await;
             }
         }
         let snapshot = self.preview_snapshot()?;
-        let mut result = self.availability(input, None, Some(&snapshot), 12).await?;
+        let mut result = self
+            .availability(input, None, Some(&snapshot), 12, skip_caps, None)
+            .await?;
         result["snapshotAgeMs"] = snapshot["snapshotAgeMs"].clone();
         result["previewMaxAgeMs"] = snapshot["previewMaxAgeMs"].clone();
         Ok(result)
@@ -376,6 +382,11 @@ impl App {
         calendar: Option<&Calendar>,
         snapshot: Option<&Value>,
         limit: usize,
+        // Set only from a stored personal link, never from a request field.
+        skip_caps: bool,
+        // Key of the stored booking being moved or retried, never taken from a
+        // request without matching that booking first.
+        own: Option<&str>,
     ) -> Result<Value> {
         let owned = if !self.demo && calendar.is_none() && snapshot.is_none() {
             Some(self.providers.calendar()?)
@@ -541,27 +552,60 @@ impl App {
         let learning = self.learning(&settings, &rules, &zone)?;
         let cutoff = now() + (Self::notice(&settings, &learning) * 60_000.0) as i64;
         let mut preliminary = vec![];
+        // The stored booking being moved or retried, if any, and the time it is
+        // still waiting to have confirmed.
+        let held = match own {
+            Some(key) => self.db.get(key)?,
+            None => Value::Null,
+        };
+        let waiting = if held["status"] == "pending" {
+            Some(&held)
+        } else {
+            Some(&held["pendingChange"]).filter(|change| change["action"] == "reschedule")
+        };
+        let mut kept = vec![];
         for day in &days {
-            let request = json!({"day":day,"busy":busy,"durationMinutes":duration,"bufferMinutes":settings["minimumTravelBufferMinutes"],"hours":settings["hours"],"zone":zone,"source":host["source"],"limit":96,"notBefore":cutoff});
-            let mut slots = if self.closed_day(&settings, day)
-                || inferred && !(1..=5).contains(&s::weekday(day)?)
-            {
-                vec![]
-            } else if inferred {
-                array(&travel::slot_path(&request, &all_events, None)?["candidates"])
-            } else {
-                s::candidates(&request)?
+            let mut request = json!({"day":day,"busy":busy,"durationMinutes":duration,"bufferMinutes":settings["minimumTravelBufferMinutes"],"hours":settings["hours"],"zone":zone,"source":host["source"],"limit":96,"notBefore":cutoff});
+            let open = !(self.closed_day(&settings, day)
+                || inferred && !(1..=5).contains(&s::weekday(day)?));
+            let generate = |request: &Value| -> Result<Vec<Value>> {
+                let mut slots = if !open {
+                    vec![]
+                } else if inferred {
+                    array(&travel::slot_path(request, &all_events, None)?["candidates"])
+                } else {
+                    s::candidates(request)?
+                };
+                slots.retain(|v| epoch(&text(v, "start")).is_some_and(|t| t >= va && t < vb));
+                slots.sort_by_key(|v| epoch(&text(v, "start")));
+                Ok(slots)
             };
-            slots.retain(|v| epoch(&text(v, "start")).is_some_and(|t| t >= va && t < vb));
-            slots.sort_by_key(|v| epoch(&text(v, "start")));
-            preliminary.push(slots);
+            preliminary.push(generate(&request)?);
+            // The calendar may have changed around a held time, so test that
+            // time itself and not only the times now generated.
+            kept.push(match waiting {
+                Some(slot) => {
+                    request["exact"] = json!({"start":slot["start"],"end":slot["end"]});
+                    generate(&request)?.into_iter().find(|v| {
+                        ["start", "end"]
+                            .iter()
+                            .all(|k| epoch(&text(v, k)) == epoch(&text(slot, k)))
+                    })
+                }
+                None => None,
+            });
         }
         let feedback = if let Some(snapshot) = snapshot {
             array(&snapshot["feedback"])
         } else {
             self.db.feedback()?
         };
-        let bookings = self.db.active_bookings()?;
+        let bookings = self.db.active_bookings(own)?;
+        let load_mode = if skip_caps {
+            json!({"mode":"normal"})
+        } else {
+            settings["loadMode"].clone()
+        };
         let mut candidates = vec![];
         let mut origins = vec![];
         for (index, day) in days.iter().enumerate() {
@@ -592,9 +636,17 @@ impl App {
                     closed_dates.push(d);
                 }
             }
-            let input = json!({"closedDates":closed_dates,"day":day,"zone":day_zone,"hours":settings["hours"],"busy":day_busy,"events":day_events,"rules":rules,"learning":learning,"weekBusy":context_busy,"weekEvents":context_events,"weekBookings":bookings,"loadMode":settings["loadMode"],"offCalendarLoad":settings["offCalendarLoad"],"candidates":preliminary[index]});
+            let input = json!({"closedDates":closed_dates,"day":day,"zone":day_zone,"hours":settings["hours"],"busy":day_busy,"events":day_events,"rules":rules,"learning":learning,"weekBusy":context_busy,"weekEvents":context_events,"weekBookings":bookings,"loadMode":load_mode,"offCalendarLoad":settings["offCalendarLoad"],"heldDays":w::booking_days(&held, day_zone),"candidates":preliminary[index]});
             let load = w::day(&input)?;
-            let arranged = w::arrange(&input)?;
+            let mut arranged = w::arrange(&input)?;
+            // A held time that still passes is offered even when other times now
+            // rank above it, as long as the day itself still offers any.
+            if let Some(slot) = &kept[index]
+                && !arranged.contains(slot)
+                && w::offered_slots(&input)? > 0
+            {
+                arranged.push(slot.clone());
+            }
             let ranked = w::rank(
                 &json!({"candidates":arranged,"zone":day_zone,"busy":day_busy,"feedback":feedback,"meetingDay":number(&w::types(&load),"meetings")>=60.0||number(&load,"meetings")>=2.0}),
             )?;
@@ -627,7 +679,7 @@ impl App {
         result["travel"] = json!({"inPersonEventCount":events.iter().filter(|e| e["inPerson"] == true).count(),"maximumBufferMinutes":settings["minimumTravelBufferMinutes"],"routeProvider":"none","adviceSource":"none"});
         Ok(result)
     }
-    async fn dates(&self, input: &Value) -> Result<Value> {
+    async fn dates(&self, input: &Value, skip_caps: bool) -> Result<Value> {
         let month = text(input, "month");
         static MONTH: LazyLock<regex::Regex> =
             LazyLock::new(|| regex::Regex::new(r"^\d{4}-(0[1-9]|1[0-2])$").expect("static regex"));
@@ -701,6 +753,8 @@ impl App {
                     None,
                     snapshot.as_ref(),
                     12,
+                    skip_caps,
+                    None,
                 )
                 .await?;
             if let Some(snapshot) = &snapshot {
@@ -1089,6 +1143,7 @@ impl App {
             return Ok(r);
         }
         if [
+            "/api/invites",
             "/api/settings",
             "/api/workload",
             "/api/workload/refresh",
@@ -1099,6 +1154,28 @@ impl App {
             && !self.owner(headers)?
         {
             return Ok(error(401, "Owner sign-in required"));
+        }
+        if path == "/api/invites" {
+            if method == Method::GET {
+                return Ok(response(200, self.invites()?));
+            }
+            if method == Method::POST || method == Method::DELETE {
+                if !self.mutation(headers)? {
+                    return Ok(error(
+                        403,
+                        "Open the private dashboard to manage personal links",
+                    ));
+                }
+                if method == Method::POST {
+                    let invite = self.create_invite(input)?;
+                    return Ok(response(200, json!({"ok":true,"invite":invite})));
+                }
+                return Ok(if self.db.revoke_invite(&text(input, "id"))? {
+                    response(200, json!({"ok":true}))
+                } else {
+                    error(404, "Personal link not found.")
+                });
+            }
         }
         if method == Method::GET && path == "/api/settings" {
             return Ok(response(200, self.settings()?));
@@ -1230,10 +1307,18 @@ impl App {
             ));
         }
         if method == Method::POST && path == "/api/availability" {
-            return Ok(response(200, self.preview_availability(input).await?));
+            let (input, skip_caps) = self.guest_request(input)?;
+            return Ok(response(
+                200,
+                self.preview_availability(&input, skip_caps).await?,
+            ));
         }
         if method == Method::POST && path == "/api/available-dates" {
-            return Ok(response(200, self.dates(input).await?));
+            let (input, skip_caps) = self.guest_request(input)?;
+            return Ok(response(200, self.dates(&input, skip_caps).await?));
+        }
+        if method == Method::POST && path == "/api/invite/view" {
+            return Ok(response(200, self.invite_view(input)?));
         }
         if method == Method::POST
             && [
@@ -1269,6 +1354,8 @@ impl App {
                     None,
                     None,
                     12,
+                    self.booking_skips_caps(&record)?,
+                    Some(&text(&record, "idempotencyKey")),
                 )
                 .await?
             } else {
@@ -1393,6 +1480,7 @@ fn allow(method: &Method, path: &str) -> bool {
             && [
                 "/api/availability",
                 "/api/available-dates",
+                "/api/invite/view",
                 "/api/book",
                 "/api/booking/view",
                 "/api/booking/slots",
@@ -1429,8 +1517,10 @@ async fn private_handler(State(app): State<Arc<App>>, request: Request<Body>) ->
     let changes_calendar = path == "/api/book"
         || path == "/api/booking/change"
         || (method == Method::POST && path.starts_with("/api/integrations/jaack-os/bookings/"));
+    // Revoking a personal link changes no calendar, so the preview stays.
     let changes_configuration =
         (method == Method::DELETE || method == Method::PUT || path == "/auth/google/callback")
+            && path != "/api/invites"
             && r.status().is_success()
             || path == "/auth/google/callback" && r.status().is_redirection();
     if !app.demo && (changes_calendar || changes_configuration) {

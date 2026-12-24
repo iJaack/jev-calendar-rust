@@ -28,6 +28,10 @@ function bookingText(lang, key, values = {}) {
     email: ['Check the email sent to {email}', "Controlla l'email a {email}"],
     demo: ['Demo mode', 'Modalità demo'], demoAvailability: ['Demo availability', 'Disponibilità demo'],
     tomorrow: ['tomorrow', 'domani'], yesterday: ['yesterday', 'ieri'],
+    inviteHeading: ['{name}, pick a time with Jaack', '{name}, scegli quando incontrare Jaack'],
+    inviteMeta: ['{topic} · {minutes} min · Google Meet', '{topic} · {minutes} min · Google Meet'],
+    inviteLoading: ['Opening your link…', 'Sto aprendo il tuo link…'],
+    inviteFailed: ['Could not open your link. Check your connection and try again.', 'Non sono riuscito ad aprire il tuo link. Controlla la connessione e riprova.'],
   };
   return strings[key][lang === 'it' ? 1 : 0].replace(/\{(\w+)\}/g, (_, name) => values[name] ?? '');
 }
@@ -48,6 +52,12 @@ function bookingError(lang, code) {
     account_changed: ['The calendar setup changed. Choose the time again.', "Il calendario è cambiato. Scegli di nuovo l'orario."],
     contact_jaack: ['This needs a manual check. Please contact Jaack.', 'Serve un controllo manuale. Contatta Jaack.'],
     creation_unconfirmed: ['The booking could not be confirmed. Try again: your request has been saved.', 'Non sono riuscito a confermare la prenotazione. Riprova: la tua richiesta è salvata.'],
+    invite_invalid: ['This personal link is not valid. Ask Jaack for a new one.', 'Questo link personale non è valido. Chiedine uno nuovo a Jaack.'],
+    invite_expired: ['This personal link has expired. Ask Jaack for a new one.', 'Questo link personale è scaduto. Chiedine uno nuovo a Jaack.'],
+    invite_revoked: ['This personal link is no longer active. Ask Jaack for a new one.', 'Questo link personale non è più attivo. Chiedine uno nuovo a Jaack.'],
+    invite_unavailable: ['This personal link is no longer available. Ask Jaack for a new one.', 'Questo link personale non è più disponibile. Chiedine uno nuovo a Jaack.'],
+    invite_pending: ['The booking made with this link is not yet confirmed. Contact Jaack before booking again.', 'La prenotazione fatta con questo link non è ancora confermata. Contatta Jaack prima di prenotare di nuovo.'],
+    invite_used: ['This personal link has already been used. The calendar invitation has the links to change that meeting.', "Questo link personale è già stato usato. L'invito in calendario ha i link per modificare quell'incontro."],
     rate_limited: ['Too many requests. Please try again later.', 'Troppe richieste. Riprova più tardi.'],
     service_unavailable: ['Booking is temporarily unavailable. Please try again.', 'Le prenotazioni non sono disponibili al momento. Riprova.'],
   };
@@ -168,6 +178,11 @@ function populateTimeZones(selected) {
   }
 }
 
+function inviteFromHash() {
+  const fragment = new URLSearchParams(globalThis.location?.hash?.slice(1) ?? '');
+  return fragment.has('i') ? fragment.get('i') : undefined;
+}
+
 const viewerTimeZone = detectedTimeZone();
 const state = {
   durationMinutes: 30,
@@ -184,6 +199,8 @@ const state = {
   monthRequest: 0,
   bookingAttempt: null,
   availabilityCache: new Map(),
+  // Undefined on the public page. Any `i` in the fragment, even empty, is a personal link.
+  invite: inviteFromHash(),
 };
 
 function dayLabel(value) { return new Intl.DateTimeFormat(locale, { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' }).format(new Date(`${value}T12:00:00Z`)); }
@@ -215,7 +232,7 @@ async function request(path, options) {
   const response = await fetch(path, { ...options, headers: { ...(options?.headers || {}), 'X-Jev-Booking': '1' } });
   // A proxy or an outage can answer with something other than JSON.
   const data = await response.json().catch(() => null);
-  if (!response.ok || !data) throw Object.assign(new Error(bookingError(language, data?.code)), {invalidatePreview: Boolean(data?.invalidatePreview)});
+  if (!response.ok || !data) throw Object.assign(new Error(bookingError(language, data?.code)), {code: data?.code, invalidatePreview: Boolean(data?.invalidatePreview)});
   return data;
 }
 
@@ -306,7 +323,7 @@ async function loadMonth(preferredDate = null) {
     const month = localDateKey(state.visibleMonth).slice(0, 7);
     const result = await request('/api/available-dates', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ month, durationMinutes: state.durationMinutes, viewerTimeZone: state.viewerTimeZone }),
+      body: JSON.stringify({ month, durationMinutes: state.durationMinutes, viewerTimeZone: state.viewerTimeZone, invite: state.invite }),
     });
     if (requestId !== state.monthRequest) return;
     state.availableDates = new Set(result.dates);
@@ -329,6 +346,7 @@ async function loadMonth(preferredDate = null) {
     if (result.partial && requestId === state.monthRequest) setStatus($('availability-status'), t('partial'));
   } catch (error) {
     if (requestId !== state.monthRequest) return;
+    if (error.code?.startsWith('invite_')) return showBadLink(error);
     setStatus($('availability-status'), error instanceof TypeError ? t('unavailable') : `${t('unavailable')}: ${error.message}`, true);
     $('retry-dates').classList.remove('hidden');
     setTimesDateMessage('unavailable');
@@ -359,7 +377,7 @@ async function selectDate(date, preserveChoice = false) {
   try {
     const availability = await request('/api/availability', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ date, durationMinutes: state.durationMinutes, viewerTimeZone: state.viewerTimeZone }),
+      body: JSON.stringify({ date, durationMinutes: state.durationMinutes, viewerTimeZone: state.viewerTimeZone, invite: state.invite }),
     });
     if (requestId !== state.availabilityRequest) return;
     const entry = cacheAvailability(key, availability, startedAt);
@@ -392,6 +410,7 @@ async function selectDate(date, preserveChoice = false) {
     expireAvailability(key, entry, requestId);
   } catch (error) {
     if (requestId !== state.availabilityRequest) return;
+    if (error.code?.startsWith('invite_')) return showBadLink(error);
     if (error.invalidatePreview) {
       clearAvailabilityTimers();
       state.availabilityCache.clear();
@@ -522,6 +541,7 @@ $('booking-form').addEventListener('submit', async (event) => {
       guestName: $('guest-name').value,
       guestEmail: $('guest-email').value,
       meetingTitle: $('meeting-title').value,
+      invite: state.invite,
     };
     const selectedType = $('booking-form').querySelector('input[name="bookingType"]:checked');
     if (selectedType) bookingInput.bookingType = selectedType.value;
@@ -548,21 +568,79 @@ $('booking-form').addEventListener('submit', async (event) => {
     if (result.booking.managementUrl) { $('manage-booking').href = result.booking.managementUrl; $('manage-booking').classList.remove('hidden'); }
     if (result.booking.meetLink) { $('meet-link').href = result.booking.meetLink; $('meet-link').classList.remove('hidden'); }
   } catch (error) {
+    if (error.code?.startsWith('invite_')) return showBadLink(error);
     setStatus($('booking-status'), error instanceof TypeError ? t('unavailable') : error.message, true);
   } finally {
     state.submitting = false;
-    button.disabled = false; button.textContent = selectedTime(state.choice.start).actionLabel;
+    button.disabled = false;
+    if (state.choice) button.textContent = selectedTime(state.choice.start).actionLabel;
   }
+});
+
+function showInviteState(message, action = '') {
+  document.documentElement.classList.add('invite-pending');
+  $('invite-state').classList.remove('hidden');
+  $('invite-message').textContent = message;
+  for (const id of ['invite-retry', 'invite-public']) $(id).classList.toggle('hidden', id !== action);
+}
+
+// A link that cannot book says why and offers the public page as a separate visit,
+// except while its booking is unconfirmed: a second booking there could double it.
+function showBadLink({ message, code }) {
+  clearAvailabilityTimers();
+  ++state.monthRequest; ++state.availabilityRequest;
+  state.choice = null;
+  showInviteState(message, code === 'invite_pending' ? '' : 'invite-public');
+}
+
+function showPersonalPage(invite) {
+  document.documentElement.classList.remove('invite-pending');
+  $('invite-state').classList.add('hidden');
+  state.durationMinutes = invite.durationMinutes;
+  $('book-title').textContent = t('inviteHeading', { name: invite.guestName });
+  $('book-lede').textContent = t('inviteMeta', { topic: invite.topic, minutes: invite.durationMinutes });
+  $('duration-label').textContent = `${invite.durationMinutes} min`;
+  $('length-choice').classList.add('hidden');
+  $('meeting-title-field').classList.add('hidden');
+  $('guest-name').value = invite.guestName;
+}
+
+async function loadInvite() {
+  showInviteState(t('inviteLoading'));
+  let invite;
+  try {
+    invite = await request('/api/invite/view', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ invite: state.invite }),
+    });
+  } catch (error) {
+    if (error.code?.startsWith('invite_')) return showBadLink(error);
+    // Offline, rate limited or an outage says nothing about the link.
+    return showInviteState(error instanceof TypeError ? t('inviteFailed') : error.message, 'invite-retry');
+  }
+  showPersonalPage(invite);
+  await loadMonth();
+}
+
+$('invite-retry')?.addEventListener('click', loadInvite);
+// The link decides the whole page, so a changed or removed link starts over.
+globalThis.addEventListener?.('hashchange', () => { if (inviteFromHash() !== state.invite) location.reload(); });
+// The skip link would otherwise replace the fragment that carries the personal link.
+document.querySelector('.skip-link')?.addEventListener('click', (event) => {
+  if (state.invite === undefined) return;
+  event.preventDefault();
+  $('scheduler').focus();
 });
 
 populateTimeZones(state.viewerTimeZone);
 updateTimezoneDescription();
 fetch('/api/config').then((response) => response.json()).then((config) => {
-  renderBookingTypes(config.bookingTypes);
+  if (state.invite === undefined) renderBookingTypes(config.bookingTypes);
   if (config.demo) $('demo-note').textContent = t('demo');
   if (config.hostTimezone && !state.availability?.hostTimezone) {
     state.hostTimezone = config.hostTimezone;
     if (state.availability) renderSlots();
   }
 }).catch(() => {});
-loadMonth();
+if (state.invite === undefined) loadMonth();
+else loadInvite();

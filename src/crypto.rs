@@ -105,6 +105,30 @@ pub fn management_urls(secret: &str, origin: &str, key: &str) -> Value {
     }
     urls
 }
+const INVITE_DOMAIN: &str = "jev-booking-invite-v1:";
+pub fn invite_token(secret: &str, id: &str) -> String {
+    format!("{id}.{}", sign(secret, &format!("{INVITE_DOMAIN}{id}")))
+}
+/// The id of a personal link, only if this service signed it as one.
+pub fn invite_id(secret: &str, token: &str) -> Result<String> {
+    let decode = || -> Result<String> {
+        ensure!(token.len() == 60, "Invalid token");
+        let (id, signature) = token
+            .split_once('.')
+            .ok_or_else(|| anyhow!("Invalid token"))?;
+        ensure!(
+            id.len() == 16
+                && signature.len() == 43
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
+            "Invalid token"
+        );
+        verify(secret, &format!("{INVITE_DOMAIN}{id}"), signature)?;
+        Ok(id.to_owned())
+    };
+    decode().map_err(|_| anyhow!("This personal link is invalid."))
+}
 pub fn address_encode(secret: &str, selection: &Value) -> String {
     let payload=B64.encode(json!({"provider":"photon","providerId":selection["providerId"],"formattedAddress":selection["text"],"latitude":selection["latitude"],"longitude":selection["longitude"]}).to_string());
     format!("{payload}.{}", sign(secret, &payload))
@@ -145,5 +169,28 @@ mod tests {
         assert_eq!(management_key("secret", &t).unwrap(), "booking-key");
         assert!(management_key("other", &t).is_err());
         assert!(management_key("secret", &(t + ".extra")).is_err());
+    }
+    #[test]
+    fn invite_and_management_tokens_are_not_interchangeable() {
+        let id = random(12);
+        let invite = invite_token("secret", &id);
+        assert_eq!(invite_id("secret", &invite).unwrap(), id);
+        assert!(management_key("secret", &invite).is_err());
+        // A booking key of twelve bytes encodes to a payload shaped like an invite id.
+        let management = management_token("secret", "twelve-bytes");
+        assert_eq!(management.len(), 60);
+        assert!(invite_id("secret", &management).is_err());
+        for bad in [
+            "",
+            ".",
+            &id,
+            &format!("{invite} "),
+            &format!("{invite}.x"),
+            &invite[1..],
+            &format!("{}A.{}", &id[1..], &invite[17..]),
+        ] {
+            assert!(invite_id("secret", bad).is_err(), "accepted {bad:?}");
+        }
+        assert!(invite_id("other", &invite).is_err());
     }
 }

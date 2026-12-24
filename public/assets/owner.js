@@ -280,6 +280,98 @@ $('workload-form').addEventListener('submit', async (event) => {
 void loadWorkload();
 
 
+function inviteMessage(text, error = false) {
+  $('invite-status').textContent = text;
+  $('invite-status').className = `status${error ? ' error' : ''}`;
+}
+function showInviteLink(invite) {
+  $('invite-link-label').textContent = `Link for ${invite.guestName}`;
+  $('invite-link').value = invite.link;
+  $('invite-result').classList.remove('hidden');
+}
+async function copyInviteLink() {
+  const field = $('invite-link');
+  try {
+    await navigator.clipboard.writeText(field.value);
+    inviteMessage('Link copied.');
+  } catch {
+    field.focus(); field.select();
+    inviteMessage('Copy was blocked. The link is selected: press ⌘C or Ctrl+C.', true);
+  }
+}
+function renderInviteTypes(types) {
+  const group = $('invite-types');
+  const chosen = group.querySelector('input:checked')?.value;
+  group.replaceChildren();
+  $('invite-calendar').classList.toggle('hidden', !types.length);
+  for (const type of types) {
+    const label = document.createElement('label');
+    const radio = document.createElement('input');
+    radio.type = 'radio'; radio.name = 'invite-type'; radio.value = type.id;
+    radio.checked = chosen ? chosen === type.id : type.default;
+    const caption = document.createElement('span'); caption.textContent = type.label;
+    label.append(radio, caption); group.append(label);
+  }
+}
+const inviteStates = { active: 'Active', used: 'Used', pending: 'Not yet confirmed', expired: 'Expired', revoked: 'Revoked', unavailable: 'Unavailable: booking type removed' };
+function renderInvites(invites) {
+  const list = $('invite-list'); list.replaceChildren();
+  for (const invite of invites) {
+    const row = document.createElement('li');
+    const details = document.createElement('div');
+    const name = document.createElement('strong'); name.textContent = `${invite.guestName} · ${invite.topic}`;
+    const meta = document.createElement('span'); meta.className = 'note';
+    const day = new Date(invite.expiresAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'long' });
+    meta.textContent = [inviteStates[invite.state], `${invite.durationMinutes} min`, invite.bookingTypeLabel, invite.skipCaps ? 'past load limits' : '', invite.state === 'active' ? `until ${day}` : '', invite.state === 'revoked' && invite.bookingPending ? 'booking not yet confirmed' : ''].filter(Boolean).join(' · ');
+    details.append(name, meta); row.append(details);
+    // Only an active link is worth sending; any link still held open can be revoked.
+    if (['active', 'pending', 'unavailable'].includes(invite.state)) {
+      const actions = document.createElement('div'); actions.className = 'account-actions';
+      const show = document.createElement('button'); show.type = 'button'; show.className = 'account-button'; show.textContent = 'Copy link';
+      show.setAttribute('aria-label', `Copy link for ${invite.guestName}`);
+      show.addEventListener('click', async () => { showInviteLink(invite); await copyInviteLink(); });
+      const revoke = document.createElement('button'); revoke.type = 'button'; revoke.className = 'account-button danger'; revoke.textContent = 'Revoke';
+      revoke.setAttribute('aria-label', `Revoke link for ${invite.guestName}`);
+      revoke.addEventListener('click', async () => {
+        revoke.disabled = true;
+        try {
+          await accountRequest('/api/invites', 'DELETE', { id: invite.id });
+          if ($('invite-link').value === invite.link) $('invite-result').classList.add('hidden');
+          inviteMessage(`Link for ${invite.guestName} revoked.`);
+          await loadInvites();
+        } catch (error) { inviteMessage(error.message, true); revoke.disabled = false; }
+      });
+      if (invite.state === 'active') actions.append(show);
+      actions.append(revoke); row.append(actions);
+    }
+    list.append(row);
+  }
+}
+async function loadInvites() {
+  try {
+    const result = await request('/api/invites');
+    renderInviteTypes(result.bookingTypes || []);
+    renderInvites(result.invites || []);
+  } catch (error) { inviteMessage(error.message, true); }
+}
+$('invite-copy').addEventListener('click', copyInviteLink);
+$('invite-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const button = event.submitter; if (button) button.disabled = true;
+  try {
+    const length = $('invite-form').querySelector('input[name="invite-length"]:checked');
+    const type = $('invite-types').querySelector('input:checked');
+    const result = await accountRequest('/api/invites', 'POST', { guestName: $('invite-name').value, topic: $('invite-topic').value, durationMinutes: Number(length?.value), bookingType: type?.value ?? null, skipCaps: Boolean($('invite-skip').checked) });
+    showInviteLink(result.invite);
+    $('invite-name').value = ''; $('invite-topic').value = '';
+    inviteMessage(`Link ready for ${result.invite.guestName}. It works for one booking, for 14 days.`);
+    await loadInvites();
+  } catch (error) { inviteMessage(error.message, true); }
+  finally { if (button) button.disabled = false; }
+});
+void loadInvites();
+
+
 function accountMessage(text, error = false) {
   $('account-status').textContent = text;
   $('account-status').className = `status${error ? ' error' : ''}`;

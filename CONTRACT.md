@@ -7,6 +7,7 @@ The authoritative oracle is reference/, identified by evidence/baseline-manifest
 | /, /manage, /privacy, /assets/* | GET, HEAD | Public static files; canonical path containment |
 | /health, /api/config | GET, HEAD | Public bounded status, no account identities or credentials |
 | /api/availability, /api/available-dates | POST | Public JSON, host/origin/header checks and rate limiting (120 availability, 5 booking and 60 management requests per client per 15 min, 1 h and 15 min) |
+| /api/invite/view | POST | Signed personal link; returns only guestName, topic, durationMinutes, bookingTypeLabel and expiresAt; rate limited with availability |
 | /api/book | POST | Public named guest/email, fresh availability, durable reservation and idempotency |
 | /api/booking/view, /api/booking/slots, /api/booking/change | POST | Signed guest capability, expiry, revision and provider reconciliation |
 | /owner | GET, HEAD | Private dashboard; public shortcut redirects to configured private origin |
@@ -17,12 +18,13 @@ The authoritative oracle is reference/, identified by evidence/baseline-manifest
 | /api/timezone | PUT | Private owner session, valid IANA zone |
 | /api/address-search | POST | Private owner session, bounded Photon search and signed canonical selections |
 | /api/workload | GET, PUT | Private owner session, editable normalized rules |
+| /api/invites | GET, POST, DELETE | Private owner session; mutations also require same-origin owner intent. Never in the public allowlist |
 | /api/workload/refresh | POST | Private owner session, aggregate learning and advice |
 | /api/integrations/jaack-os/bookings | GET | Separate private read bearer, pagination and opaque identities |
 | /api/integrations/jaack-os/bookings/:sourceId | GET, POST | Separate read/write credentials, revision/hash attribution and durable change journal |
 | /api/integrations/jaack-os/booking-changes/:requestId | GET | Private read bearer plus exact source/hash attribution |
 
-State keeps settings, legacy tokens, google_accounts with versions, hashed sessions, bookings with source IDs/revisions/pending changes, booking_slot_outcomes and jaack_os_booking_changes. Legacy columns are added only if absent. No applied schema is dropped or renamed. Settings JSON canonicalizes whole numbers for Node-compatible learning signatures.
+State keeps settings, legacy tokens, google_accounts with versions, hashed sessions, bookings with source IDs/revisions/pending changes, booking_slot_outcomes and jaack_os_booking_changes. Legacy columns are added only if absent. No applied schema is dropped or renamed. Personal links add the `invites` table and the nullable `bookings.invite_id`; earlier releases ignore both and never see a link. Settings JSON canonicalizes whole numbers for Node-compatible learning signatures.
 
 When valid booking types are enabled, creation validates the requested/default type and writable destination, persists its account/calendar, and preserves that destination for later management even after rollback; inactive creation and legacy NULL calendars retain primary-calendar behavior.
 
@@ -40,4 +42,6 @@ Closed days: `/api/settings` also carries `observeHolidays` (boolean, default tr
 
 The public gateway answers HEAD with the matching GET status and headers and no body; it asks the private service with GET.
 
-Guest-facing errors (availability, book, booking view/slots/change, gateway 429 and 502) keep `error` unchanged and add a stable `code` for known causes. Clients must treat a missing or unknown code as a generic failure.
+Personal links: `/api/availability`, `/api/available-dates` and `/api/book` take an optional `invite`. A present field must verify, whatever its type; it never falls back to public rules. Length, booking type and load-limit skipping come from the stored link. Skipping means load mode `normal` for that request only: conflicts, buffers, notice, hours, holidays, travel days and workload bands still apply. A booking's end must match the link's length, and an empty meeting title becomes the topic. A link holds one pending or confirmed booking, claimed in the reservation transaction; a cancelled or failed booking frees it until it expires. A replay of a pending or confirmed request succeeds even after the link expires or is revoked, and the link is part of the request identity. A replay of a pending or confirmed booking, public or invited, uses its stored type, account and calendar whatever is configured now; a public request naming another type is refused. A link whose booking type is no longer offered fails view, preview and booking with `invite_unavailable`. Guest slots, guest change and owner change for an invited booking keep its cap skipping after expiry or revocation. Integration responses never carry the link. Error codes: `invite_invalid`, `invite_expired`, `invite_revoked`, `invite_used` (confirmed), `invite_pending` (not yet confirmed; guests get it even after expiry or revocation, until the booking settles, while the owner list still says revoked), `invite_unavailable`.
+
+Guest-facing errors (availability, invite view, book, booking view/slots/change, gateway 429 and 502) keep `error` unchanged and add a stable `code` for known causes. Clients must treat a missing or unknown code as a generic failure.

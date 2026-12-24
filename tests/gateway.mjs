@@ -95,6 +95,11 @@ test('native public gateway keeps private routes, credentials and cross-site mut
  assert.equal((await call('/?v='+version)).headers['cache-control'],'no-store');
  for(let i=0;i<120;i++)assert.equal((await call('/api/availability',{method:'POST',headers:{...h,'CF-Connecting-IP':'synthetic-rate-client'},body:'{}'})).status,200);
  const limit=await call('/api/availability',{method:'POST',headers:{...h,'CF-Connecting-IP':'synthetic-rate-client'},body:'{}'});assert.equal(limit.status,429);assert.equal(JSON.parse(limit.text).code,'rate_limited');assert.equal(JSON.parse(limit.text).error,'Too many requests. Please try again later.');
+ const shared={...h,'CF-Connecting-IP':'synthetic-invite-client'};
+ assert.equal((await call('/api/invite/view',{method:'POST',headers:shared,body:'{}'})).status,200);assert.equal(calls.at(-1).path,'/api/invite/view');
+ for(let i=1;i<120;i++)assert.equal((await call('/api/availability',{method:'POST',headers:shared,body:'{}'})).status,200);
+ assert.equal((await call('/api/invite/view',{method:'POST',headers:shared,body:'{}'})).status,429);
+ for(const method of ['GET','PUT','DELETE'])assert.equal((await call('/api/invite/view',{method,headers:h})).status,404);
  upstream.closeAllConnections();await new Promise(r=>upstream.close(r));
  const down=await call('/health');assert.equal(down.status,502);assert.deepEqual(JSON.parse(down.text),{error:'Booking service temporarily unavailable',code:'service_unavailable'});assert.ok(Number(limit.headers['retry-after'])>0);
 });

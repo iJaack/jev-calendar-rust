@@ -581,31 +581,33 @@ pub fn score_components(v: &Value) -> Result<Value> {
     }))
 }
 
-fn booking_day(b: &Value, zone: &str) -> Option<String> {
-    let start = if !text(&b["pendingChange"], "start").is_empty() {
-        text(&b["pendingChange"], "start")
-    } else {
-        text(b, "start")
-    };
-    if let Some(ms) = epoch(&start) {
-        return s::date(ms, zone).ok();
+/// The host civil days a live booking holds. An unfinished move holds both its
+/// old and new day, since either may turn out to be the final one.
+pub(crate) fn booking_days(b: &Value, zone: &str) -> Vec<String> {
+    if !["", "pending", "confirmed"].contains(&text(b, "status").as_str()) {
+        return vec![];
     }
-    let day = start.chars().take(10).collect::<String>();
-    is_date_key(&day).then_some(day)
+    let mut days: Vec<String> = [text(b, "start"), text(&b["pendingChange"], "start")]
+        .iter()
+        .filter_map(|start| {
+            if let Some(ms) = epoch(start) {
+                return s::date(ms, zone).ok();
+            }
+            let day = start.chars().take(10).collect::<String>();
+            is_date_key(&day).then_some(day)
+        })
+        .collect();
+    days.dedup();
+    days
 }
 
 pub fn week_bookings_count(v: &Value, monday: &str, zone: &str) -> Result<i64> {
     let friday = s::shift(monday, 4)?;
     let mut n = 0;
     for b in array(&v["weekBookings"]) {
-        let status = text(&b, "status");
-        if !status.is_empty() && status != "pending" && status != "confirmed" {
-            continue;
-        }
-        if let Some(d) = booking_day(&b, zone)
-            && d.as_str() >= monday
-            && d.as_str() <= friday.as_str()
-            && s::weekday(&d)? % 6 != 0
+        if booking_days(&b, zone)
+            .iter()
+            .any(|d| d.as_str() >= monday && d.as_str() <= friday.as_str())
         {
             n += 1;
         }
@@ -617,6 +619,10 @@ pub fn week_plan(v: &Value) -> Result<Vec<Value>> {
     let monday = s::monday(&text(v, "day"))?;
     let zone = text(v, "zone");
     let bookings = week_bookings_count(v, &monday, &zone)?;
+    let booked: Vec<String> = array(&v["weekBookings"])
+        .iter()
+        .flat_map(|b| booking_days(b, &zone))
+        .collect();
     let closed_dates = array(&v["closedDates"]);
     let mut days = vec![];
     for n in 0..5 {
@@ -647,9 +653,19 @@ pub fn week_plan(v: &Value) -> Result<Vec<Value>> {
         if let Some((max_day, max_week)) = days[i].3 {
             let band = days[i].1["bandSlots"].as_i64().unwrap_or(0);
             let remaining = (max_week - bookings - already).max(0);
-            let o = band.min(max_day).min(remaining).max(0);
+            let on_day = booked.iter().filter(|d| **d == days[i].0).count() as i64;
+            let o = band.min(max_day - on_day).min(remaining).max(0);
             offered[i] = o;
             already += o;
+        }
+    }
+    // The booking being moved or retried already has its place on the days it
+    // holds, however they rank now. That place is for it alone, so it takes
+    // nothing from the days offered above, and closures still apply.
+    let held = array(&v["heldDays"]);
+    for (i, (d, report, ..)) in days.iter().enumerate() {
+        if !closed[i] && held.iter().any(|h| h == d.as_str()) {
+            offered[i] = offered[i].max(report["bandSlots"].as_i64().unwrap_or(0).min(1));
         }
     }
     let mut rows = vec![];
@@ -1105,9 +1121,11 @@ mod tests {
             .iter()
             .map(|r| r["offeredSlots"].as_i64().unwrap())
             .collect();
-        // 2 active bookings, max 3: one slot left, on Monday
+        // 2 active bookings, max 3: one slot left.
         assert_eq!(plan[0]["weekBookings"], 2);
-        assert_eq!(offered, vec![1, 0, 0, 0, 0]);
+        // Booked days have used their daily cap, so the last weekly place
+        // moves to the next free day.
+        assert_eq!(offered, vec![0, 0, 1, 0, 0]);
         // three already booked: nothing offered
         v["weekBookings"] = json!([
             booking(MON, 10.0, "confirmed"),
@@ -1493,12 +1511,129 @@ mod tests {
         let mut v = base(MON, "ultraHeavy");
         v["weekBookings"] = json!([booking(MON, 10.0, "confirmed")]);
         let plan = week_plan(&v).unwrap();
-        // All days score 0, ties to earlier: remaining cap = 3-1=2, so Mon and Tue get 1, rest 0.
+        // All days score 0, ties to earlier: remaining cap = 3-1=2. Monday is
+        // booked, so Tue and Wed get 1, rest 0.
         let slots: Vec<i64> = plan
             .iter()
             .map(|r| r["offeredSlots"].as_i64().unwrap())
             .collect();
         assert_eq!(plan[0]["weekBookings"], 1);
-        assert_eq!(slots, vec![1, 1, 0, 0, 0]);
+        assert_eq!(slots, vec![0, 1, 1, 0, 0]);
+    }
+
+    fn offered(v: &Value) -> Vec<i64> {
+        week_plan(v)
+            .unwrap()
+            .iter()
+            .map(|r| r["offeredSlots"].as_i64().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn existing_bookings_use_up_the_daily_cap_of_their_host_day() {
+        let mut v = base(MON, "heavy");
+        v["weekBookings"] = json!([booking(MON, 10.0, "confirmed")]);
+        assert_eq!(offered(&v), vec![1, 2, 2, 0, 0]);
+        v["weekBookings"] = json!([
+            booking(MON, 10.0, "confirmed"),
+            booking(MON, 11.0, "pending"),
+            booking(TUE, 10.0, "cancelled"),
+            booking(TUE, 11.0, "failed")
+        ]);
+        assert_eq!(offered(&v), vec![0, 2, 2, 0, 0]);
+        // 23:30 UTC on Monday is already Tuesday for the host.
+        v["weekBookings"] = json!([{"start": "2026-11-16T23:30:00Z", "status": "confirmed"}]);
+        assert_eq!(offered(&v), vec![2, 1, 2, 0, 0]);
+        v["loadMode"] = json!({"mode": "normal"});
+        assert_eq!(offered(&v), vec![4, 4, 4, 4, 4]);
+    }
+
+    #[test]
+    fn an_unfinished_move_holds_both_days_and_weeks() {
+        let mut v = base(MON, "ultraHeavy");
+        let mut moving = booking(MON, 10.0, "confirmed");
+        moving["pendingChange"] = json!({"action": "reschedule", "start": ts(TUE, 10.0)});
+        v["weekBookings"] = json!([moving.clone()]);
+        assert_eq!(week_plan(&v).unwrap()[0]["weekBookings"], 1);
+        assert_eq!(offered(&v), vec![0, 0, 1, 1, 0]);
+        moving["pendingChange"]["start"] = json!(ts("2026-11-24", 10.0));
+        v["weekBookings"] = json!([moving]);
+        assert_eq!(offered(&v), vec![0, 1, 1, 0, 0]);
+        v["day"] = json!("2026-11-23");
+        assert_eq!(offered(&v), vec![1, 0, 1, 0, 0]);
+    }
+
+    #[test]
+    fn a_held_day_keeps_one_place_of_its_own_unless_it_is_closed() {
+        let mut v = base(MON, "ultraHeavy");
+        v["weekBookings"] = json!([
+            booking(TUE, 10.0, "confirmed"),
+            booking(WED, 10.0, "confirmed")
+        ]);
+        assert_eq!(offered(&v), vec![1, 0, 0, 0, 0]);
+        // Full days and a full week still leave the held day its own place,
+        // without taking the last open one from Monday.
+        v["heldDays"] = json!([TUE]);
+        assert_eq!(offered(&v), vec![1, 1, 0, 0, 0]);
+        v["closedDates"] = json!([TUE]);
+        assert_eq!(offered(&v), vec![1, 0, 0, 0, 0]);
+        v["closedDates"] = json!([]);
+        let v = with_events(v, vec![in_person(TUE, 12.0, 13.0, "Client lunch")]);
+        assert_eq!(offered(&v), vec![1, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_stored_unfinished_move_holds_both_days_until_it_settles() {
+        let db = crate::store::Store::open(":memory:", "synthetic-key").unwrap();
+        let slot =
+            |day: &str| json!({"start": ts(day, 10.0), "end": ts(day, 10.5), "bufferMinutes": 10});
+        let mut booked = slot(MON);
+        booked["idempotencyKey"] = json!("moving");
+        db.reserve(&booked, None).unwrap();
+        db.confirm("moving", &json!({"id": "event"})).unwrap();
+        // Weekly places used and offered days, for this week and the next.
+        let weeks = || {
+            [MON, "2026-11-23"].map(|day| {
+                let mut v = base(day, "ultraHeavy");
+                v["weekBookings"] = json!(db.active_bookings(None).unwrap());
+                let used = week_plan(&v).unwrap()[0]["weekBookings"].clone();
+                (used.as_i64().unwrap(), offered(&v))
+            })
+        };
+        let begin = |day: &str| {
+            let mut change = slot(day);
+            change["action"] = json!("reschedule");
+            let revision = db.get("moving").unwrap()["revision"].as_i64().unwrap();
+            db.begin_change("moving", revision, &change).unwrap();
+            change
+        };
+        let on_monday = [(1, vec![0, 1, 1, 0, 0]), (0, vec![1, 1, 1, 0, 0])];
+
+        begin(TUE);
+        assert_eq!(
+            weeks(),
+            [(1, vec![0, 0, 1, 1, 0]), (0, vec![1, 1, 1, 0, 0])]
+        );
+        db.clear_change("moving").unwrap();
+        assert_eq!(weeks(), on_monday);
+
+        begin("2026-11-24");
+        assert_eq!(
+            weeks(),
+            [(1, vec![0, 1, 1, 0, 0]), (1, vec![1, 0, 1, 0, 0])]
+        );
+        db.clear_change("moving").unwrap();
+        assert_eq!(weeks(), on_monday);
+
+        let change = begin("2026-11-24");
+        db.complete_change("moving", &change).unwrap();
+        assert_eq!(
+            weeks(),
+            [(0, vec![1, 1, 1, 0, 0]), (1, vec![1, 0, 1, 0, 0])]
+        );
+
+        db.execute("UPDATE bookings SET pending_change='{'", &[])
+            .unwrap();
+        assert!(db.active_bookings(None).is_err());
     }
 }
