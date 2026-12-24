@@ -93,13 +93,19 @@ pub fn rows(c: &Connection, sql: &str, p: &[&dyn rusqlite::ToSql]) -> Result<Vec
 fn booking(c: &Connection, key: &str) -> Result<Value> {
     let mut v=rows(c,"SELECT idempotency_key AS idempotencyKey,start,end,buffer_minutes AS bufferMinutes,guest_name AS guestName,guest_email AS guestEmail,status,event_id AS eventId,meet_link AS meetLink,meeting_title AS meetingTitle,google_account_id AS googleAccountId,revision,pending_change AS pendingChange,created_at AS createdAt,booking_type AS bookingType,calendar_id AS calendarId,invite_id AS inviteId,brief FROM bookings WHERE idempotency_key=?",&[&key])?.into_iter().next().unwrap_or(Value::Null);
     if !v.is_null() {
-        v["pendingChange"] = v["pendingChange"]
-            .as_str()
-            .map(serde_json::from_str)
-            .transpose()?
-            .unwrap_or(Value::Null);
+        decode_pending(&mut v)?;
     }
     Ok(v)
+}
+/// Turns the stored `pendingChange` text into its object. Unreadable text is an
+/// error, never "no change", which would free the day being moved to.
+fn decode_pending(v: &mut Value) -> Result<()> {
+    v["pendingChange"] = v["pendingChange"]
+        .as_str()
+        .map(serde_json::from_str)
+        .transpose()?
+        .unwrap_or(Value::Null);
+    Ok(())
 }
 fn setting(c: &Connection, key: &str, fallback: Value) -> Result<Value> {
     let v: Option<String> = c
@@ -456,11 +462,15 @@ CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY,guest_name TEXT NOT NULL
         }
         self.get(key)
     }
-    pub fn active_bookings(&self) -> Result<Vec<Value>> {
-        self.query(
-            "SELECT start,end,status,pending_change AS pendingChange FROM bookings WHERE status IN ('pending','confirmed')",
-            &[],
-        )
+    /// Bookings that use up load limits. `own` is the stored booking being moved
+    /// or retried, which must not count against itself.
+    pub fn active_bookings(&self, own: Option<&str>) -> Result<Vec<Value>> {
+        let mut bookings = self.query(
+            "SELECT start,end,status,pending_change AS pendingChange FROM bookings WHERE status IN ('pending','confirmed') AND idempotency_key IS NOT ?",
+            &[&own],
+        )?;
+        bookings.iter_mut().try_for_each(decode_pending)?;
+        Ok(bookings)
     }
     pub fn feedback(&self) -> Result<Vec<Value>> {
         let since = iso(now() - 365 * 86_400_000);

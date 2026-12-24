@@ -348,7 +348,9 @@ impl App {
     }
     async fn preview_availability(&self, input: &Value, skip_caps: bool) -> Result<Value> {
         if self.demo {
-            return self.availability(input, None, None, 12, skip_caps).await;
+            return self
+                .availability(input, None, None, 12, skip_caps, None)
+                .await;
         }
         let settings = self.settings()?;
         let viewer = if s::valid_zone(&text(input, "viewerTimeZone")) {
@@ -361,12 +363,14 @@ impl App {
         if !day.is_empty() {
             let today = s::date(now(), &viewer)?;
             if day < today || day > s::shift(&today, 90)? {
-                return self.availability(input, None, None, 12, skip_caps).await;
+                return self
+                    .availability(input, None, None, 12, skip_caps, None)
+                    .await;
             }
         }
         let snapshot = self.preview_snapshot()?;
         let mut result = self
-            .availability(input, None, Some(&snapshot), 12, skip_caps)
+            .availability(input, None, Some(&snapshot), 12, skip_caps, None)
             .await?;
         result["snapshotAgeMs"] = snapshot["snapshotAgeMs"].clone();
         result["previewMaxAgeMs"] = snapshot["previewMaxAgeMs"].clone();
@@ -380,6 +384,9 @@ impl App {
         limit: usize,
         // Set only from a stored personal link, never from a request field.
         skip_caps: bool,
+        // Key of the stored booking being moved or retried, never taken from a
+        // request without matching that booking first.
+        own: Option<&str>,
     ) -> Result<Value> {
         let owned = if !self.demo && calendar.is_none() && snapshot.is_none() {
             Some(self.providers.calendar()?)
@@ -565,7 +572,7 @@ impl App {
         } else {
             self.db.feedback()?
         };
-        let bookings = self.db.active_bookings()?;
+        let bookings = self.db.active_bookings(own)?;
         let load_mode = if skip_caps {
             json!({"mode":"normal"})
         } else {
@@ -711,6 +718,7 @@ impl App {
                     snapshot.as_ref(),
                     12,
                     skip_caps,
+                    None,
                 )
                 .await?;
             if let Some(snapshot) = &snapshot {
@@ -1322,6 +1330,7 @@ impl App {
                     None,
                     12,
                     self.booking_skips_caps(&record)?,
+                    Some(&text(&record, "idempotencyKey")),
                 )
                 .await?
             } else {

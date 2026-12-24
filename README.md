@@ -73,6 +73,10 @@ The shared preview and fresh confirmation paths read events from 30 days before 
 
 Italian public holidays (1 and 6 January, Easter Monday, 25 April, 1 May, 2 June, 15 August, 4 October from 2026, 1 November, 8, 25 and 26 December) and the owner's `closedDates` offer no new times in month, day, booking or reschedule. The date tested is the host's civil date in that day's host zone, and closed days do not use up the weekly load cap. The dashboard edits `observeHolidays` (default on) and `closedDates` (at most 366 `YYYY-MM-DD` dates). `JEV_HOLIDAYS=off`, `0` or `false` disables both without migration.
 
+## Load limits
+
+In capped load modes, pending and confirmed bookings count against both the daily cap of their host civil day and the weekly cap. Cancelled and failed bookings count against neither. An unfinished reschedule holds its old and new day until it is settled. Rescheduling and same-key retries discount only the stored booking itself, chosen by the server, while calendar conflicts still apply. A link that skips load limits is unaffected, and its bookings count against the public limits.
+
 ## Link previews
 
 `/` carries description, Open Graph and Twitter tags that point at `https://book.jaack.me/assets/og.png` (1200x630, content digest in the URL).
