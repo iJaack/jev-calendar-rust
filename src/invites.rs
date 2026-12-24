@@ -25,8 +25,10 @@ fn line(input: &Value, key: &str, max: usize, message: &'static str) -> Result<S
 fn state(row: &Value) -> &'static str {
     if !row["revokedAt"].is_null() {
         "revoked"
-    } else if row["used"] == 1 {
+    } else if row["bookingStatus"] == "confirmed" {
         "used"
+    } else if row["bookingStatus"] == "pending" {
+        "pending"
     } else if epoch(&text(row, "expiresAt")).is_none_or(|t| t <= now()) {
         "expired"
     } else {
@@ -39,6 +41,9 @@ pub(crate) fn usable(row: &Value) -> Result<()> {
     match state(row) {
         "active" => Ok(()),
         "used" => Err(anyhow!("This personal link has already been used.")),
+        "pending" => Err(anyhow!(
+            "The booking made with this link is not yet confirmed. Please contact Jaack."
+        )),
         "revoked" => Err(anyhow!("This personal link is no longer active.")),
         _ => Err(anyhow!("This personal link has expired.")),
     }
@@ -148,7 +153,7 @@ impl App {
     }
     fn owner_invite(&self, row: &Value, types: &[Value]) -> Value {
         let token = crypto::invite_token(&self.secret, &text(row, "id"));
-        json!({"id":row["id"],"guestName":row["guestName"],"topic":row["topic"],"durationMinutes":row["durationMinutes"],"bookingType":row["bookingType"],"bookingTypeLabel":Self::type_label(types, &row["bookingType"]),"skipCaps":row["skipCaps"] == 1,"createdAt":row["createdAt"],"expiresAt":row["expiresAt"],"state":state_with(row, types),"link":format!("{}/#i={token}", self.origin)})
+        json!({"id":row["id"],"guestName":row["guestName"],"topic":row["topic"],"durationMinutes":row["durationMinutes"],"bookingType":row["bookingType"],"bookingTypeLabel":Self::type_label(types, &row["bookingType"]),"skipCaps":row["skipCaps"] == 1,"createdAt":row["createdAt"],"expiresAt":row["expiresAt"],"state":state_with(row, types),"bookingPending":row["bookingStatus"] == "pending","link":format!("{}/#i={token}", self.origin)})
     }
     pub(crate) fn invites(&self) -> Result<Value> {
         let types = self.invite_types()?;

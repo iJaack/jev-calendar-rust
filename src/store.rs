@@ -118,7 +118,7 @@ fn put(c: &Connection, key: &str, value: &Value) -> Result<()> {
     )?;
     Ok(())
 }
-const INVITE: &str = "SELECT id,guest_name AS guestName,topic,duration_minutes AS durationMinutes,booking_type AS bookingType,skip_caps AS skipCaps,created_at AS createdAt,expires_at AS expiresAt,revoked_at AS revokedAt,EXISTS(SELECT 1 FROM bookings WHERE idempotency_key=invites.booking_key AND status IN ('pending','confirmed')) AS used FROM invites";
+const INVITE: &str = "SELECT id,guest_name AS guestName,topic,duration_minutes AS durationMinutes,booking_type AS bookingType,skip_caps AS skipCaps,created_at AS createdAt,expires_at AS expiresAt,revoked_at AS revokedAt,(SELECT status FROM bookings WHERE idempotency_key=invites.booking_key) AS bookingStatus FROM invites";
 fn check_slot(c: &Connection, v: &Value, exclude: &str) -> Result<()> {
     for row in rows(
         c,

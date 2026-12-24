@@ -141,13 +141,16 @@ async function dashboard({invites = [], types = [], clipboard} = {}) {
 test('dashboard creates a link, offers to copy it and lists state with revoke', async () => {
   const copied = [];
   const row = (id, state) => ({id, guestName: '<b>' + id + '</b>', topic: 'Topic', durationMinutes: 30, skipCaps: false, state, expiresAt: '2031-01-07T12:00:00Z', link: 'https://book.example.test/#i=' + id});
-  const page = await dashboard({invites: [row('one', 'active'), row('two', 'used'), row('three', 'expired'), row('four', 'revoked')], clipboard: {writeText: async v => copied.push(v)}});
+  const page = await dashboard({invites: [row('one', 'active'), row('two', 'used'), row('three', 'expired'), row('four', 'revoked'), row('five', 'pending'), row('six', 'unavailable'), {...row('seven', 'revoked'), bookingPending: true}], clipboard: {writeText: async v => copied.push(v)}});
   assert.ok(page.get('invite-calendar').classList.contains('hidden'));
   const list = page.get('invite-list');
-  assert.equal(list.children.length, 4);
+  assert.equal(list.children.length, 7);
+  assert.match(list.children[4].textContent, /Not yet confirmed/);
+  assert.match(list.children[5].textContent, /Unavailable: booking type removed/);
+  assert.match(list.children[6].textContent, /Revoked.*booking not yet confirmed/);
   assert.match(list.children[0].textContent, /<b>one<\/b> · Topic.*Active.*30 min.*until 7 January/);
   assert.equal(list.querySelectorAll('b').length, 0, 'Names are text, never markup');
-  assert.deepEqual(list.children.map(li => li.querySelectorAll('button').length), [2, 0, 0, 0]);
+  assert.deepEqual(list.children.map(li => li.querySelectorAll('button').length), [2, 0, 0, 0, 1, 1, 0]);
   page.get('invite-name').value = 'Maya'; page.get('invite-topic').value = 'The grant budget';
   page.get('invite-skip').checked = true;
   await page.fire(page.get('invite-form'), 'submit');
@@ -383,12 +386,21 @@ test('a pending booking replays after the link is revoked without a second event
   const body = {...(await offer(f, link))(0), idempotencyKey: 'synthetic-replay-pending'};
   f.state.loseCreate = true;
   assert.equal((await json(f, '/api/book', body)).status, 503);
-  assert.equal((await json(f, '/api/invite/view', {invite: link.token})).code, 'invite_used');
+  for (const [path, extra] of [['/api/invite/view', {}], ['/api/availability', {date: '2030-10-09'}], ['/api/available-dates', {month: '2030-10'}]])
+    assert.equal((await json(f, path, {...rome, ...extra, invite: link.token})).code, 'invite_pending', path);
+  assert.equal((await json(f, '/api/book', {...body, idempotencyKey: 'synthetic-second-attempt'})).code, 'invite_pending');
+  const owner = async () => { const [row] = await listed(f); return [row.state, row.bookingPending]; };
+  assert.deepEqual(await owner(), ['pending', true]);
+  f.store.db.prepare('UPDATE invites SET expires_at=?').run(new Date(Date.now() - 1000).toISOString());
+  assert.deepEqual(await owner(), ['pending', true], 'Expiry does not hide an unconfirmed booking');
   await call(f, 'DELETE', {id: link.id});
+  assert.deepEqual(await owner(), ['revoked', true]);
+  assert.equal((await json(f, '/api/invite/view', {invite: link.token})).code, 'invite_revoked');
   const replay = await json(f, '/api/book', body);
   assert.equal(replay.status, 200, JSON.stringify(replay));
   assert.equal(f.state.creationCount, 1);
   assert.deepEqual(rows(f), [['confirmed', link.id]]);
+  assert.deepEqual((await listed(f)).map(i => [i.state, i.bookingPending]), [['revoked', false]]);
 });
 
 test('a cancelled booking frees the link until it expires', async t => {
@@ -547,12 +559,16 @@ const refused = code => ({status: 400, body: {error: 'Raw server English', code}
 for (const [code, en, it] of [
   ['invite_invalid', /not valid/, /non è valido/], ['invite_expired', /expired/, /scaduto/],
   ['invite_revoked', /no longer active/, /non è più attivo/], ['invite_used', /already been used/, /già stato usato/],
+  ['invite_unavailable', /no longer available\. Ask Jaack for a new one/, /non è più disponibile\. Chiedine uno nuovo a Jaack/],
+  ['invite_pending', /not yet confirmed\. Contact Jaack/, /non è ancora confermata\. Contatta Jaack/],
 ]) test(`a link refused as ${code} is explained and never becomes the public page`, async () => {
   for (const [lang, text] of [['en', en], ['it', it]]) {
     const page = await personalPage({lang, replies: {'/api/invite/view': refused(code)}});
     assert.match(page.get('invite-message').textContent, text);
     assert.doesNotMatch(page.get('invite-message').textContent, /Raw/);
-    assert.ok(page.pending() && !page.hidden('invite-state') && !page.hidden('invite-public') && page.hidden('invite-retry'));
+    assert.ok(page.pending() && !page.hidden('invite-state') && page.hidden('invite-retry'));
+    assert.equal(page.hidden('invite-public'), code === 'invite_pending', 'An unconfirmed booking never invites a second one');
+    if (code === 'invite_pending') assert.doesNotMatch(page.get('invite-message').textContent, /invit/i);
     assert.equal(page.get('invite-public').getAttribute('href'), '/');
     assert.deepEqual(page.paths().filter(p => p !== '/api/config'), ['/api/invite/view'], 'No availability is ever asked');
   }
@@ -565,7 +581,7 @@ test('an empty personal link is still a personal link', async () => {
 });
 
 test('a link that stops working while the page is open replaces the calendar', async () => {
-  for (const [path, code] of [['/api/available-dates', 'invite_expired'], ['/api/availability', 'invite_revoked'], ['/api/book', 'invite_used']]) {
+  for (const [path, code] of [['/api/available-dates', 'invite_expired'], ['/api/availability', 'invite_revoked'], ['/api/book', 'invite_used'], ['/api/book', 'invite_pending']]) {
     // Without prepared slots the day view is asked for separately.
     const replies = path === '/api/availability' ? {'/api/available-dates': {body: {dates: ['2030-10-08']}}} : {};
     const page = await personalPage({replies: {...replies, [path]: refused(code)}});
@@ -574,7 +590,7 @@ test('a link that stops working while the page is open replaces the calendar', a
       page.get('slots').querySelector('.next-button').click();
       await page.fire(page.get('booking-form'), 'submit');
     }
-    assert.ok(page.pending() && !page.hidden('invite-public'), path);
+    assert.ok(page.pending() && page.hidden('invite-public') === (code === 'invite_pending'), path);
   }
 });
 
