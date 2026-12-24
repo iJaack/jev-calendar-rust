@@ -1089,6 +1089,7 @@ impl App {
             return Ok(r);
         }
         if [
+            "/api/invites",
             "/api/settings",
             "/api/workload",
             "/api/workload/refresh",
@@ -1099,6 +1100,28 @@ impl App {
             && !self.owner(headers)?
         {
             return Ok(error(401, "Owner sign-in required"));
+        }
+        if path == "/api/invites" {
+            if method == Method::GET {
+                return Ok(response(200, self.invites()?));
+            }
+            if method == Method::POST || method == Method::DELETE {
+                if !self.mutation(headers)? {
+                    return Ok(error(
+                        403,
+                        "Open the private dashboard to manage personal links",
+                    ));
+                }
+                if method == Method::POST {
+                    let invite = self.create_invite(input)?;
+                    return Ok(response(200, json!({"ok":true,"invite":invite})));
+                }
+                return Ok(if self.db.revoke_invite(&text(input, "id"))? {
+                    response(200, json!({"ok":true}))
+                } else {
+                    error(404, "Personal link not found.")
+                });
+            }
         }
         if method == Method::GET && path == "/api/settings" {
             return Ok(response(200, self.settings()?));
@@ -1429,8 +1452,10 @@ async fn private_handler(State(app): State<Arc<App>>, request: Request<Body>) ->
     let changes_calendar = path == "/api/book"
         || path == "/api/booking/change"
         || (method == Method::POST && path.starts_with("/api/integrations/jaack-os/bookings/"));
+    // Revoking a personal link changes no calendar, so the preview stays.
     let changes_configuration =
         (method == Method::DELETE || method == Method::PUT || path == "/auth/google/callback")
+            && path != "/api/invites"
             && r.status().is_success()
             || path == "/auth/google/callback" && r.status().is_redirection();
     if !app.demo && (changes_calendar || changes_configuration) {

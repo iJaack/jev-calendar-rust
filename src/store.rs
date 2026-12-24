@@ -118,6 +118,7 @@ fn put(c: &Connection, key: &str, value: &Value) -> Result<()> {
     )?;
     Ok(())
 }
+const INVITE: &str = "SELECT id,guest_name AS guestName,topic,duration_minutes AS durationMinutes,booking_type AS bookingType,skip_caps AS skipCaps,created_at AS createdAt,expires_at AS expiresAt,revoked_at AS revokedAt,EXISTS(SELECT 1 FROM bookings WHERE idempotency_key=invites.booking_key AND status IN ('pending','confirmed')) AS used FROM invites";
 fn check_slot(c: &Connection, v: &Value, exclude: &str) -> Result<()> {
     for row in rows(
         c,
@@ -279,6 +280,36 @@ CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY,guest_name TEXT NOT NULL
         Ok(
             json!({"bookings":values,"hasMore":r.len()>limit as usize,"limit":limit,"offset":offset}),
         )
+    }
+    pub fn insert_invite(&self, v: &Value) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO invites (id,guest_name,topic,duration_minutes,booking_type,skip_caps,created_at,expires_at) VALUES (?,?,?,?,?,?,?,?)",
+                params![text(v, "id"), text(v, "guestName"), text(v, "topic"), v["durationMinutes"].as_i64(),
+                    v["bookingType"].as_str(), v["skipCaps"] == true, text(v, "createdAt"), text(v, "expiresAt")],
+            )?;
+            Ok(())
+        })
+    }
+    pub fn invite(&self, id: &str) -> Result<Value> {
+        Ok(self
+            .query(&format!("{INVITE} WHERE id=?"), &[&id])?
+            .into_iter()
+            .next()
+            .unwrap_or(Value::Null))
+    }
+    pub fn invites(&self) -> Result<Vec<Value>> {
+        self.query(
+            &format!("{INVITE} ORDER BY created_at DESC,id DESC LIMIT 100"),
+            &[],
+        )
+    }
+    /// False when there is no such link. Revoking twice keeps the first time.
+    pub fn revoke_invite(&self, id: &str) -> Result<bool> {
+        Ok(self.execute(
+            "UPDATE invites SET revoked_at=COALESCE(revoked_at,?) WHERE id=?",
+            &[&iso(now()), &id],
+        )? == 1)
     }
     pub fn assert_free(&self, v: &Value, exclude: &str) -> Result<()> {
         self.with(|c| check_slot(c, v, exclude))

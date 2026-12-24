@@ -99,6 +99,10 @@ For rollback, set `JEV_BOOKING_TYPES=off`, `0`, or `false` (case-insensitive) an
 
 After deployment authorization, the release sequence is: build and validate, take a consistent backup with `--backup`, run `--set-booking-types` against the **live DB** with the private configuration, verify the stored list with `--show-booking-types`, then restart through the guarded release process. Verify public choices, owner destination/connection status and preview readiness after restart. Retain the backup and previous release. Configuration files containing real destinations stay outside Git.
 
+## Personal links
+
+The dashboard makes a link for one named guest: topic, length (30, 45 or 60 minutes), booking type when types are configured, and whether it can go past the load limits. It expires after 14 days, can be revoked, and works for one booking. The token travels in the URL fragment, is signed with its own HMAC domain and is never stored; the dashboard derives it again. The owner API (`/api/invites`) exists only on the private listener.
+
 ## Build and validate
 
 Rust 1.93.1 is pinned. Cargo.lock records the exact resolved dependencies. Keep compilation to two jobs on the shared Mac. Python 3.12 or later restores the captured Node test oracle on a fresh checkout and rejects modified reference files. Build outputs, release packages, credentials, SQLite databases and private backups are excluded from Git; retained raw evidence stays local.
