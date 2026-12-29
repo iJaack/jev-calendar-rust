@@ -21,3 +21,5 @@ jobs:
       - run: node --test tests/forma-v2.mjs
       - name: No animation longer than 280 ms
         run: python3 .github/design/check_motion.py public/assets/*.css public/assets/*.js vendor/jaack-design-system/tokens.css
+      - name: No animation longer than 280 ms in the shipped design bundle
+        run: python3 .github/design/check_motion.py --cap-only public/assets/jaack/*.css public/assets/jaack/*.js vendor/jaack-design-system/tokens.css
