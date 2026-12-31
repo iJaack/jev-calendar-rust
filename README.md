@@ -75,6 +75,10 @@ Italian public holidays (1 and 6 January, Easter Monday, 25 April, 1 May, 2 June
 
 ## Load limits
 
+Each booking counts toward the host’s local date and Monday–Friday workweek at its own start time. Availability and the final booking check infer that location from the itinerary, falling back to the host time zone when the location is unknown. A later flight or a different viewer time zone cannot move an earlier booking into another day or week. An unfinished move uses the location at each start separately and counts once within a shared week.
+
+Before applying the limits, the scheduler removes times that conflict with local reservations and their buffers, even when the calendar provider has yet to show the event.
+
 In capped load modes, pending and confirmed bookings count against both the daily cap of their host civil day and the weekly cap. Cancelled and failed bookings count against neither. An unfinished reschedule holds its old and new day until it is settled. Rescheduling and same-key retries discount only the stored booking itself, chosen by the server, while calendar conflicts still apply. The stored booking also keeps one place on each day it holds, however the week ranks later, and a saved move or pending creation retries at its exact time. Every other rule, including conflicts, hours, notice and closures, is checked again. A link that skips load limits is unaffected, and its bookings count against the public limits.
 
 ## Link previews

@@ -125,25 +125,38 @@ fn put(c: &Connection, key: &str, value: &Value) -> Result<()> {
     Ok(())
 }
 const INVITE: &str = "SELECT id,guest_name AS guestName,topic,duration_minutes AS durationMinutes,booking_type AS bookingType,skip_caps AS skipCaps,created_at AS createdAt,expires_at AS expiresAt,revoked_at AS revokedAt,(SELECT status FROM bookings WHERE idempotency_key=invites.booking_key) AS bookingStatus FROM invites";
-fn check_slot(c: &Connection, v: &Value, exclude: &str) -> Result<()> {
-    for row in rows(
+fn active_bookings(c: &Connection, own: Option<&str>) -> Result<Vec<Value>> {
+    let mut bookings = rows(
         c,
-        "SELECT start,end,buffer_minutes AS bufferMinutes,pending_change AS pendingChange FROM bookings WHERE status IN ('pending','confirmed') AND idempotency_key != ?",
-        &[&exclude],
-    )? {
-        let buffer = number(v, "bufferMinutes").max(number(&row, "bufferMinutes"));
-        let mut slots = vec![row.clone()];
-        if let Some(p) = row["pendingChange"].as_str() {
-            let change: Value = serde_json::from_str(p)?;
-            if change["action"] == "reschedule" {
-                slots.push(change)
-            }
-        }
-        ensure!(
-            scheduling::constraint(&text(v, "start"), &text(v, "end"), &slots, buffer).is_none(),
-            "Booking conflict"
-        );
-    }
+        "SELECT start,end,status,buffer_minutes AS bufferMinutes,pending_change AS pendingChange FROM bookings WHERE status IN ('pending','confirmed') AND idempotency_key IS NOT ?",
+        &[&own],
+    )?;
+    bookings.iter_mut().try_for_each(decode_pending)?;
+    Ok(bookings)
+}
+
+pub(crate) fn slot_free(slot: &Value, buffer: f64, bookings: &[Value]) -> bool {
+    let start = text(slot, "start");
+    let end = text(slot, "end");
+    bookings.iter().all(|row| {
+        let buffer = buffer.max(number(row, "bufferMinutes"));
+        let clear = |held: &Value| {
+            scheduling::constraint(&start, &end, std::slice::from_ref(held), buffer).is_none()
+        };
+        let change = &row["pendingChange"];
+        clear(row) && (change["action"] != "reschedule" || clear(change))
+    })
+}
+
+fn check_slot(c: &Connection, v: &Value, exclude: &str) -> Result<()> {
+    ensure!(
+        slot_free(
+            v,
+            number(v, "bufferMinutes"),
+            &active_bookings(c, Some(exclude))?
+        ),
+        "Booking conflict"
+    );
     Ok(())
 }
 /// Gives a link to one booking, or says why it cannot take this one. Runs inside
@@ -465,12 +478,7 @@ CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY,guest_name TEXT NOT NULL
     /// Bookings that use up load limits. `own` is the stored booking being moved
     /// or retried, which must not count against itself.
     pub fn active_bookings(&self, own: Option<&str>) -> Result<Vec<Value>> {
-        let mut bookings = self.query(
-            "SELECT start,end,status,pending_change AS pendingChange FROM bookings WHERE status IN ('pending','confirmed') AND idempotency_key IS NOT ?",
-            &[&own],
-        )?;
-        bookings.iter_mut().try_for_each(decode_pending)?;
-        Ok(bookings)
+        self.with(|c| active_bookings(c, own))
     }
     pub fn feedback(&self) -> Result<Vec<Value>> {
         let since = iso(now() - 365 * 86_400_000);

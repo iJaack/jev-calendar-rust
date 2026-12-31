@@ -561,3 +561,55 @@ test('guest errors carry a stable code beside the unchanged text',async t=>{
  const availability=await failed('/api/availability',{...rome,date:'2030-10-07'});
  assert.equal(availability.code,'calendar_unavailable');assert.match(availability.error,/every Google calendar/);assert.equal(availability.invalidatePreview,true);
 });
+
+// Use a winter workweek so the local hours below have stable UTC offsets.
+const winter = new Date(Date.UTC(new Date().getUTCFullYear()+1,0,11));
+while (winter.getUTCDay() !== 1) winter.setUTCDate(winter.getUTCDate()+1);
+const monday = winter.toISOString().slice(0,10);
+const tuesday = shiftTravelDate(monday,1);
+const wednesday = shiftTravelDate(monday,2);
+const limits = (maxPerDay,maxPerWeek) => ({mode:'heavy',tiers:{heavy:{maxPerDay,maxPerWeek}}});
+function requestAt(date,viewerTimeZone,utc,durationMinutes=30) {
+ const start = date+'T'+utc+':00.000Z';
+ return {date,viewerTimeZone,durationMinutes,start,end:new Date(Date.parse(start)+durationMinutes*60000).toISOString(),
+  guestName:'Synthetic Guest',guestEmail:'guest@example.test',idempotencyKey:'synthetic-limit-'+start};
+}
+async function offerAndBook(f,body) {
+ const {date,viewerTimeZone,durationMinutes} = body;
+ const preview = await readyPreview(f,'/api/availability',{date,viewerTimeZone,durationMinutes});
+ const starts = preview.candidates.map(c=>c.start);
+ const book = await f.api('/api/book',body);
+ return {starts,status:book.status,code:(await book.json()).code};
+}
+
+test('booking limits count both sides of a repeated local date across the date line',async t=>{
+ const f = await fixture(t,{loadMode:limits(1,6),tripitEvents:[
+  tripitFlight('XX100 NRT to LAX',tuesday+'T09:30:00Z',tuesday+'T19:30:00Z')]});
+ const west = requestAt(tuesday,'Pacific/Honolulu','19:40');
+ const east = requestAt(tuesday,'Asia/Tokyo','00:00');
+ assert.equal((await offerAndBook(f,west)).status,201);
+ const result = await offerAndBook(f,east);
+ assert.deepEqual([result.starts.includes(east.start),result.status,result.code],[false,400,'slot_unavailable']);
+});
+
+test('booking limits retain a Monday that looks like Sunday after travel',async t=>{
+ const f = await fixture(t,{holidayFlag:'',hours:{start:8,end:18},loadMode:limits(1,1),tripitEvents:[
+  tripitFlight('XX101 FCO to LAX',tuesday+'T09:30:00Z',tuesday+'T21:30:00Z')]});
+ const first = requestAt(monday,'Europe/Rome','07:00',60);
+ const next = requestAt(wednesday,'America/Los_Angeles','16:00');
+ assert.equal((await offerAndBook(f,first)).status,201);
+ // Make Wednesday the first open day for allocating the weekly budget.
+ f.store.putSetting('settings',{...f.store.getSetting('settings'),closedDates:[monday,tuesday]});
+ assert.deepEqual(await offerAndBook(f,next),{starts:[],status:400,code:'slot_unavailable'});
+});
+
+test('booking limits exclude a pending half hour before picking an hour',async t=>{
+ const f = await fixture(t,{loadMode:limits(2,6)});
+ f.state.loseCreate = true;
+ const held = requestAt(monday,'Europe/Rome','08:00');
+ assert.equal((await offerAndBook(f,held)).status,503);
+ assert.equal(f.store.get(held.idempotencyKey).status,'pending');
+ f.state.events.clear();
+ const free = requestAt(monday,'Europe/Rome','09:00',60);
+ assert.deepEqual(await offerAndBook(f,free),{starts:[free.start],status:201,code:undefined});
+});
