@@ -562,10 +562,14 @@ impl App {
             None => Value::Null,
         };
         let mut bookings = self.db.active_bookings(own)?;
-        if let Some(trip) = &trip {
+        let host_zone = |start| {
+            trip.as_ref()
+                .map_or(zone.as_str(), |t| t.zone_at(start, &zone))
+        };
+        if trip.is_some() {
             let set_zone = |slot: &mut Value| {
                 if let Some(start) = epoch(&text(slot, "start")) {
-                    slot["hostZone"] = json!(trip.zone_at(start, &zone));
+                    slot["hostZone"] = json!(host_zone(start));
                 }
             };
             for booking in bookings.iter_mut().chain([&mut held]) {
@@ -597,8 +601,11 @@ impl App {
                 // can spend the last place on a conflict absent from FreeBusy.
                 let buffer = number(request, "bufferMinutes");
                 slots.retain(|v| {
-                    epoch(&text(v, "start")).is_some_and(|t| t >= va && t < vb)
-                        && crate::store::slot_free(v, buffer, &bookings)
+                    // A fallback window can overlap the next location's date.
+                    // Only the counted day may offer this start, including retries.
+                    epoch(&text(v, "start")).is_some_and(|t| {
+                        t >= va && t < vb && s::date(t, host_zone(t)).is_ok_and(|d| d == *day)
+                    }) && crate::store::slot_free(v, buffer, &bookings)
                 });
                 slots.sort_by_key(|v| epoch(&text(v, "start")));
                 Ok(slots)
