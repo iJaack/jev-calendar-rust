@@ -470,12 +470,15 @@ impl App {
                 .await?
         };
         let mut plans = vec![];
-        if travel_on {
+        let trip = travel_on
+            .then(|| travel::itinerary(&all_events))
+            .transpose()?;
+        if let Some(trip) = &trip {
             for offset in -2..=2 {
                 let day = s::shift(&date, offset)?;
-                let plan = travel::infer_day_plan(
+                let plan = travel::day_plan(
                     &json!({"day":day,"zone":zone,"source":host["source"],"hours":settings["hours"]}),
-                    &all_events,
+                    trip,
                 )?;
                 let overlaps = plan.zones.iter().any(|z| {
                     s::zoned(&day, 0.0, z)
@@ -554,10 +557,28 @@ impl App {
         let mut preliminary = vec![];
         // The stored booking being moved or retried, if any, and the time it is
         // still waiting to have confirmed.
-        let held = match own {
+        let mut held = match own {
             Some(key) => self.db.get(key)?,
             None => Value::Null,
         };
+        let mut bookings = self.db.active_bookings(own)?;
+        let host_zone = |start| {
+            trip.as_ref()
+                .map_or(zone.as_str(), |t| t.zone_at(start, &zone))
+        };
+        if trip.is_some() {
+            let set_zone = |slot: &mut Value| {
+                if let Some(start) = epoch(&text(slot, "start")) {
+                    slot["hostZone"] = json!(host_zone(start));
+                }
+            };
+            for booking in bookings.iter_mut().chain([&mut held]) {
+                set_zone(booking);
+                if let Some(change) = booking.get_mut("pendingChange") {
+                    set_zone(change);
+                }
+            }
+        }
         let waiting = if held["status"] == "pending" {
             Some(&held)
         } else {
@@ -576,7 +597,16 @@ impl App {
                 } else {
                     s::candidates(request)?
                 };
-                slots.retain(|v| epoch(&text(v, "start")).is_some_and(|t| t >= va && t < vb));
+                // Keep the generated grid, but remove local holds before ranking
+                // can spend the last place on a conflict absent from FreeBusy.
+                let buffer = number(request, "bufferMinutes");
+                slots.retain(|v| {
+                    // A fallback window can overlap the next location's date.
+                    // Only the counted day may offer this start, including retries.
+                    epoch(&text(v, "start")).is_some_and(|t| {
+                        t >= va && t < vb && s::date(t, host_zone(t)).is_ok_and(|d| d == *day)
+                    }) && crate::store::slot_free(v, buffer, &bookings)
+                });
                 slots.sort_by_key(|v| epoch(&text(v, "start")));
                 Ok(slots)
             };
@@ -600,7 +630,6 @@ impl App {
         } else {
             self.db.feedback()?
         };
-        let bookings = self.db.active_bookings(own)?;
         let load_mode = if skip_caps {
             json!({"mode":"normal"})
         } else {

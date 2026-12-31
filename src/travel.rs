@@ -357,9 +357,13 @@ fn day_interval(day: &str, zone: &str) -> Result<Interval> {
 
 // Each ground segment is bounded by actual flight instants. A date may have
 // multiple segments/zones, including both sides of a same-day journey.
-pub(crate) fn infer_day_plan(request: &Value, events: &[Value]) -> Result<DayPlan> {
-    let day = text(request, "day");
-    let fallback = text(request, "zone");
+pub(crate) struct Itinerary {
+    ground: Vec<(String, Interval)>,
+    doubts: Vec<(Interval, Vec<String>)>,
+    blocked: Vec<Interval>,
+}
+
+pub(crate) fn itinerary(events: &[Value]) -> Result<Itinerary> {
     let legs = parse_legs(events);
     let stays = parse_stays(events);
     let mut blocked: Vec<_> = events
@@ -453,7 +457,7 @@ pub(crate) fn infer_day_plan(request: &Value, events: &[Value]) -> Result<DayPla
                     start: interval.start,
                     end,
                 },
-                vec![fallback.clone()],
+                vec![], // The fallback day is always checked.
             ));
         }
     }
@@ -504,8 +508,37 @@ pub(crate) fn infer_day_plan(request: &Value, events: &[Value]) -> Result<DayPla
         }
         ground.push((stay.zone.clone(), stay.interval.clone()));
     }
+    Ok(Itinerary {
+        ground,
+        doubts,
+        blocked,
+    })
+}
+
+impl Itinerary {
+    // Look up each start independently, even on a day with two work windows.
+    pub(crate) fn zone_at<'a>(&'a self, instant: i64, fallback: &'a str) -> &'a str {
+        let contains = |i: &Interval| i.start <= instant && instant < i.end;
+        if self.doubts.iter().any(|(i, _)| contains(i)) || self.blocked.iter().any(contains) {
+            return fallback;
+        }
+        self.ground
+            .iter()
+            .find(|(_, i)| contains(i))
+            .map_or(fallback, |(zone, _)| zone)
+    }
+}
+
+fn infer_day_plan(request: &Value, events: &[Value]) -> Result<DayPlan> {
+    day_plan(request, &itinerary(events)?)
+}
+
+pub(crate) fn day_plan(request: &Value, trip: &Itinerary) -> Result<DayPlan> {
+    let day = text(request, "day");
+    let fallback = text(request, "zone");
+    let blocked = trip.blocked.clone();
     let fallback_day = day_interval(&day, &fallback)?;
-    let ambiguous = doubts.iter().any(|(interval, zones)| {
+    let ambiguous = trip.doubts.iter().any(|(interval, zones)| {
         intersects(interval, &fallback_day)
             || zones
                 .iter()
@@ -514,7 +547,7 @@ pub(crate) fn infer_day_plan(request: &Value, events: &[Value]) -> Result<DayPla
     let mut windows = vec![];
     let mut zones = vec![];
     let mut primary = None;
-    for (zone, interval) in &ground {
+    for (zone, interval) in &trip.ground {
         if !intersects(interval, &day_interval(&day, zone)?) {
             continue;
         }
@@ -674,6 +707,37 @@ mod tests {
             "end": end,
             "inPerson": true,
         })
+    }
+
+    #[test]
+    fn booking_dates_follow_the_host_across_the_date_line_and_dst() {
+        let trip = itinerary(&[
+            event(
+                "XX201 NRT to LAX",
+                "",
+                "2027-03-10T09:30:00Z",
+                "2027-03-10T19:30:00Z",
+            ),
+            event(
+                "XX202 LAX to NRT",
+                "",
+                "2027-03-17T19:00:00Z",
+                "2027-03-18T07:00:00Z",
+            ),
+        ])
+        .unwrap();
+        let local_day = |start: &str| {
+            let booking = json!({"start":start,"hostZone":trip.zone_at(ms(start), ROME)});
+            crate::workload::booking_days(&booking, "UTC")
+        };
+        // Same UTC clock time before and after the spring shift in Los Angeles.
+        assert_eq!(local_day("2027-03-12T07:30:00Z"), ["2027-03-11"]);
+        assert_eq!(local_day("2027-03-16T07:30:00Z"), ["2027-03-16"]);
+        // The return crosses the date line in the opposite direction.
+        assert_eq!(local_day("2027-03-17T16:00:00Z"), ["2027-03-17"]);
+        assert_eq!(local_day("2027-03-18T15:30:00Z"), ["2027-03-19"]);
+        // Without travel evidence, keep the host's own civil date.
+        assert_eq!(local_day("2027-03-08T23:30:00Z"), ["2027-03-09"]);
     }
 
     fn cancun_journey() -> Vec<Value> {

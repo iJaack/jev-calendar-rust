@@ -587,11 +587,12 @@ pub(crate) fn booking_days(b: &Value, zone: &str) -> Vec<String> {
     if !["", "pending", "confirmed"].contains(&text(b, "status").as_str()) {
         return vec![];
     }
-    let mut days: Vec<String> = [text(b, "start"), text(&b["pendingChange"], "start")]
-        .iter()
-        .filter_map(|start| {
+    let mut days: Vec<String> = [b, &b["pendingChange"]]
+        .into_iter()
+        .filter_map(|slot| {
+            let start = slot["start"].as_str()?;
             if let Some(ms) = epoch(start) {
-                return s::date(ms, zone).ok();
+                return s::date(ms, slot["hostZone"].as_str().unwrap_or(zone)).ok();
             }
             let day = start.chars().take(10).collect::<String>();
             is_date_key(&day).then_some(day)

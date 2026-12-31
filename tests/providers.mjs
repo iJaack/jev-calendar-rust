@@ -561,3 +561,166 @@ test('guest errors carry a stable code beside the unchanged text',async t=>{
  const availability=await failed('/api/availability',{...rome,date:'2030-10-07'});
  assert.equal(availability.code,'calendar_unavailable');assert.match(availability.error,/every Google calendar/);assert.equal(availability.invalidatePreview,true);
 });
+
+// Use a winter workweek so the local hours below have stable UTC offsets.
+const winter = new Date(Date.UTC(new Date().getUTCFullYear()+1,0,11));
+while (winter.getUTCDay() !== 1) winter.setUTCDate(winter.getUTCDate()+1);
+const monday = winter.toISOString().slice(0,10);
+const tuesday = shiftTravelDate(monday,1);
+const wednesday = shiftTravelDate(monday,2);
+const limits = (maxPerDay,maxPerWeek) => ({mode:'heavy',tiers:{heavy:{maxPerDay,maxPerWeek}}});
+function requestAt(date,viewerTimeZone,utc,durationMinutes=30) {
+ const start = date+'T'+utc+':00.000Z';
+ return {date,viewerTimeZone,durationMinutes,start,end:new Date(Date.parse(start)+durationMinutes*60000).toISOString(),
+  guestName:'Synthetic Guest',guestEmail:'guest@example.test',idempotencyKey:'synthetic-limit-'+start};
+}
+async function offerAndBook(f,body) {
+ const {date,viewerTimeZone,durationMinutes} = body;
+ const preview = await readyPreview(f,'/api/availability',{date,viewerTimeZone,durationMinutes});
+ const starts = preview.candidates.map(c=>c.start);
+ const book = await f.api('/api/book',body);
+ return {starts,status:book.status,code:(await book.json()).code};
+}
+
+test('booking limits count both sides of a repeated local date across the date line',async t=>{
+ const f = await fixture(t,{loadMode:limits(1,6),tripitEvents:[
+  tripitFlight('XX100 NRT to LAX',tuesday+'T09:30:00Z',tuesday+'T19:30:00Z')]});
+ const west = requestAt(tuesday,'Pacific/Honolulu','19:40');
+ const east = requestAt(tuesday,'Asia/Tokyo','00:00');
+ assert.equal((await offerAndBook(f,west)).status,201);
+ const result = await offerAndBook(f,east);
+ assert.deepEqual([result.starts.includes(east.start),result.status,result.code],[false,400,'slot_unavailable']);
+});
+
+test('booking limits retain a Monday that looks like Sunday after travel',async t=>{
+ const f = await fixture(t,{holidayFlag:'',hours:{start:8,end:18},loadMode:limits(1,1),tripitEvents:[
+  tripitFlight('XX101 FCO to LAX',tuesday+'T09:30:00Z',tuesday+'T21:30:00Z')]});
+ const first = requestAt(monday,'Europe/Rome','07:00',60);
+ const next = requestAt(wednesday,'America/Los_Angeles','16:00');
+ assert.equal((await offerAndBook(f,first)).status,201);
+ // Make Wednesday the first open day for allocating the weekly budget.
+ f.store.putSetting('settings',{...f.store.getSetting('settings'),closedDates:[monday,tuesday]});
+ assert.deepEqual(await offerAndBook(f,next),{starts:[],status:400,code:'slot_unavailable'});
+});
+
+test('booking limits exclude a pending half hour before picking an hour',async t=>{
+ const f = await fixture(t,{loadMode:limits(2,6)});
+ f.state.loseCreate = true;
+ const held = requestAt(monday,'Europe/Rome','08:00');
+ assert.equal((await offerAndBook(f,held)).status,503);
+ assert.equal(f.store.get(held.idempotencyKey).status,'pending');
+ f.state.events.clear();
+ const free = requestAt(monday,'Europe/Rome','09:00',60);
+ assert.deepEqual(await offerAndBook(f,free),{starts:[free.start],status:201,code:undefined});
+});
+
+const tokyo = 'Asia/Tokyo', la = 'America/Los_Angeles', homeZone = 'Europe/Rome';
+const departing = tripitFlight('XX100 NRT to LAX',tuesday+'T09:30:00Z',tuesday+'T19:30:00Z');
+const tripOptions = {hours:{start:8,end:18},loadMode:limits(1,5),tripitEvents:[departing]};
+const localDate = (start,timeZone) => new Intl.DateTimeFormat('sv-SE',{timeZone}).format(new Date(start));
+async function offers(f,date,viewerTimeZone) {
+ return (await readyPreview(f,'/api/availability',{date,viewerTimeZone,durationMinutes:30})).candidates;
+}
+async function bookOffer(f,date,viewerTimeZone,slot) {
+ return f.api('/api/book',{date,viewerTimeZone,durationMinutes:30,...slot,
+  guestName:'Synthetic Guest',guestEmail:'guest@example.test',idempotencyKey:'synthetic-sweep-'+slot.start});
+}
+
+test('departure midnight cannot borrow another place from the previous fallback day',async t=>{
+ const f = await fixture(t,tripOptions);
+ const first = (await offers(f,tuesday,tokyo))[0];
+ assert.ok(first);
+ assert.equal((await bookOffer(f,tuesday,tokyo,first)).status,201);
+ const remaining = await offers(f,tuesday,tokyo);
+ if (remaining.length) {
+  const second = await bookOffer(f,tuesday,tokyo,remaining[0]);
+  assert.fail('Second offer '+remaining[0].start+' after '+first.start+' returned '+second.status);
+ }
+ assert.equal(first.start,monday+'T23:00:00.000Z'); // 08:00 Tokyo
+});
+
+test('a closed departure day and a weekend cannot leak through the previous workday',async t=>{
+ for (const offset of [1,5]) {
+  const date = shiftTravelDate(monday,offset);
+  const f = await fixture(t,{...tripOptions,holidayFlag:'',tripitEvents:[
+   tripitFlight('XX100 NRT to LAX',date+'T09:30:00Z',date+'T19:30:00Z')]});
+  if (offset===1) f.store.putSetting('settings',{...f.store.getSetting('settings'),closedDates:[date]});
+  assert.deepEqual(await offers(f,date,tokyo),[]);
+  assert.equal((await f.api('/api/book',requestAt(shiftTravelDate(date,-1),'UTC','15:00'))).status,400);
+ }
+});
+
+test('without an itinerary travel inference preserves every ordinary offer',async t=>{
+ const options = {hours:tripOptions.hours,loadMode:limits(2,6)};
+ const on = await fixture(t,options), off = await fixture(t,{...options,travelFlag:'off'});
+ for (const viewer of [tokyo,homeZone,la]) {
+  const ordinary = await offers(off,monday,viewer);
+  assert.ok(ordinary.length);
+  assert.deepEqual(await offers(on,monday,viewer),ordinary);
+ }
+});
+
+// Expected location intervals are fixture data, independent of the Rust planner.
+const at = (offset,clock) => shiftTravelDate(monday,offset)+'T'+clock+':00.000Z';
+const hotel = (city,start,end) => [
+ {...tripitFlight('Check-in: Test Lodge',at(start,'15:00'),at(start,'15:10')),location:city},
+ {...tripitFlight('Check-out: Test Lodge',at(end,'15:00'),at(end,'15:10')),location:city},
+];
+const journeys = [
+ ['first departure and return',[departing,tripitFlight('XX102 LAX to NRT',at(5,'19:00'),at(6,'07:00'))],
+  [[at(0,'15:00'),at(1,'09:30'),tokyo],[at(1,'19:30'),at(5,'19:00'),la],[at(6,'07:00'),at(10,'00:00'),tokyo]]],
+ ['unknown destination',[tripitFlight('XX103 FCO to ZZZ',at(1,'09:30'),at(1,'19:30'))],[]],
+ ['hotel with gaps',hotel('Tokyo',0,2),[[at(0,'15:00'),at(2,'15:00'),tokyo]]],
+ ['conflicting stays',[...hotel('Tokyo',-2,2),...hotel('Los Angeles',0,1)],
+  [[at(-2,'15:00'),at(0,'15:00'),tokyo],[at(1,'15:00'),at(2,'15:00'),tokyo]]],
+];
+for (const [name,events,intervals] of journeys) test('exhaust booking limits across '+name,async t=>{
+ const weekly = name==='first departure and return' ? 5 : 3;
+ const f = await fixture(t,{...tripOptions,loadMode:limits(1,weekly),tripitEvents:events});
+ const days = new Set(), weeks = new Map();
+ function hostDates({start}) {
+  const zone = intervals.find(([a,b])=>a<=start && start<b)?.[2] ?? homeZone;
+  const day = localDate(start,zone);
+  const weekday = new Date(day).getUTCDay();
+  assert.ok(weekday>=1 && weekday<=5,day);
+  return {day,week:shiftTravelDate(day,1-weekday)};
+ }
+ for (const viewer of [tokyo,'UTC',la]) {
+  for (const offset of [-1,0,1,2,3,4,5,6,7]) {
+   const date = shiftTravelDate(monday,offset);
+   for (;;) {
+    const slots = await offers(f,date,viewer);
+    if (!slots.length) break;
+    for (const slot of slots) {
+     const {day,week} = hostDates(slot);
+     assert.ok(!days.has(day),'duplicate host day '+day+' at '+slot.start);
+     assert.ok((weeks.get(week)??0)<weekly,'full week '+week);
+    }
+    const response = await bookOffer(f,date,viewer,slots[0]);
+    assert.equal(response.status,201,await response.clone().text());
+    const {day,week} = hostDates(slots[0]);
+    days.add(day);
+    weeks.set(week,(weeks.get(week)??0)+1);
+   }
+  }
+ }
+ assert.equal(weeks.get(monday),weekly,'reach the weekly cap');
+});
+
+test('rescheduling uses the departure date for both preview and submission',async t=>{
+ const f = await fixture(t,tripOptions);
+ const initial = (await offers(f,monday,homeZone))[0];
+ const made = await bookOffer(f,monday,homeZone,initial);
+ assert.equal(made.status,201);
+ const {booking} = await made.json();
+ const token = new URLSearchParams(new URL(booking.managementUrl).hash.slice(1)).get('token');
+ const input = {token,date:tuesday,viewerTimeZone:tokyo};
+ const preview = await f.api('/api/booking/slots',input);
+ assert.equal(preview.status,200);
+ const {candidates} = await preview.json();
+ assert.deepEqual(candidates.map(c=>c.start),[at(0,'23:00')]);
+ const move = slot=>f.api('/api/booking/change',{...input,action:'reschedule',revision:0,...slot});
+ assert.equal((await move({start:at(0,'15:00'),end:at(0,'15:30')})).status,400);
+ assert.equal((await move(candidates[0])).status,200);
+ assert.deepEqual(await offers(f,tuesday,tokyo),[]);
+});
